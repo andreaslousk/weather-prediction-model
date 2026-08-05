@@ -1,0 +1,55 @@
+# Data extraction config for the IEM 1-minute ASOS archive.
+# Everything the extraction stage needs lives here; no tunables in code.
+
+station:
+  # `id` is the familiar ICAO id, used for our own labelling only.
+  # `network_id` is what the IEM 1-minute service actually indexes this station
+  # under, and MUST be looked up and written down per station -- it is never
+  # derived. KNYC happens to map to NYC, but that is this station's id, not a
+  # rule; do not assume a leading "K" can be stripped for a station you add.
+  # Look it up at https://mesonet.agron.iastate.edu/request/asos/1min.phtml
+  id: KNYC
+  network_id: NYC
+  # Local timezone of the station. NOT used for any internal math -- all
+  # timestamps stay UTC end to end. Stored for the downstream modeling stage,
+  # where "daily high" is a local-calendar-day concept.
+  timezone: America/New_York
+
+date_range:
+  start: 2023-01-01     # inclusive
+  end: 2025-12-31       # inclusive; last 3 full calendar years
+  # Archive lags real time by ~18-36h. A month whose end falls inside this
+  # window is treated as still-growing and is re-fetched on every run.
+  lag_days: 3
+
+# Requested from the endpoint in one shot; more columns cost nothing extra.
+variables:
+  - tmpf      # air temperature, degrees F  (the target)
+  - dwpf      # dewpoint, degrees F
+  - sknt      # wind speed, knots
+  - pres1     # station pressure, inches Hg
+
+paths:
+  raw_dir: data/raw            # one parquet per station per month, unmodified
+  processed_dir: data/processed # QC'd + resampled output
+
+fetch:
+  base_url: https://mesonet.agron.iastate.edu/cgi-bin/request/asos1min.py
+  timeout_seconds: 120
+  max_retries: 4
+  backoff_base_seconds: 2.0        # sleep = base * 2**attempt, plus jitter
+  min_seconds_between_requests: 2.0 # politeness floor for a free service
+
+qc:
+  temp_min_f: -30.0        # hard plausibility bounds for KNYC
+  temp_max_f: 120.0
+  spike_window: 11         # centered rolling-median window, minutes
+  spike_threshold_f: 8.0   # drop if |obs - rolling median| exceeds this
+
+resample:
+  bin: 30min
+  min_obs_per_bin: 5       # bins thinner than this are emitted as NaN
+
+validate:
+  gap_hours: 6             # report any gap in the 30-min series longer than this
+  sample_week_start: 2024-07-15  # week rendered in the validation summary
