@@ -10,10 +10,18 @@ station:
   # Look it up at https://mesonet.agron.iastate.edu/request/asos/1min.phtml
   id: KNYC
   network_id: NYC
-  # Local timezone of the station. NOT used for any internal math -- all
-  # timestamps stay UTC end to end. Stored for the downstream modeling stage,
-  # where "daily high" is a local-calendar-day concept.
+  # Local timezone of the station. NOT used to define the daily window -- see
+  # standard_utc_offset_hours below. Kept because it is what that offset is
+  # validated against at load time.
   timezone: America/New_York
+  # THE DAILY WINDOW IS LOCAL STANDARD TIME, YEAR ROUND -- never the IANA zone.
+  # NWS climate reports run midnight-to-midnight local standard time, so during
+  # daylight saving the day runs 1 AM to 1 AM local. Using the IANA zone instead
+  # shifts the window by an hour for ~8 months a year and changed the observed
+  # daily max on 36 of 960 days at KNYC (worst 8.0 degF). Stated explicitly and
+  # never derived from `timezone`; load-time validation checks it against that
+  # zone's actual January offset, so a wrong value fails loudly.
+  standard_utc_offset_hours: -5
 
 date_range:
   start: 2023-01-01     # inclusive
@@ -53,3 +61,23 @@ resample:
 validate:
   gap_hours: 6             # report any gap in the 30-min series longer than this
   sample_week_start: 2024-07-15  # week rendered in the validation summary
+
+# --- Stage 2: archived as-issued forecasts -----------------------------------
+# ARCHIVED AS-ISSUED ONLY. Never reanalysis (ERA5 and friends are built from
+# observations taken after the valid time; training on them leaks the future).
+forecast:
+  nbm:
+    # The id the IEM MOS service files this station under. Like `network_id`
+    # above, this is an explicit per-station value that must be looked up and
+    # written down -- it is never derived from station.id. It happens to equal
+    # KNYC here; that is this station's id, not a rule.
+    station_id: KNYC
+    base_url: https://mesonet.agron.iastate.edu/cgi-bin/request/mos.py
+    # NBS = NBM short range (leads 5-71h, 3-hourly)
+    # NBE = NBM extended  (leads 17-359h, 12-hourly)
+    models:
+      - NBS
+      - NBE
+    # Runs archived per day by this service since 2020-02-25.
+    run_hours_utc: [1, 7, 13, 19]
+  raw_dir: data/raw/forecast

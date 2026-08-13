@@ -1,11 +1,15 @@
 # Project state — start here
 
-Written at the close of **session 1 (data extraction)**, 2026-08-04, so the next
-session can start cold. If you read one thing first, read
-[the hard downstream rule](#the-hard-downstream-rule).
+Written at the close of **session 2 (forecast extraction)**, 2026-08-05, so the
+next session can start cold. If you read one thing first, read
+[the hard downstream rule](#the-hard-downstream-rule); if you read two, read
+[the no-reanalysis rule](#the-no-reanalysis-rule).
 
-Stage 1 is **complete**. No modeling, no features, no trading logic, and no
-real-time path exists yet — by design, not omission.
+Stages 1 and 2 are **complete**. No modeling, no features, no trading logic, and
+no real-time path exists yet — by design, not omission.
+
+**The three open decisions (a), (b) and (c) remain UNRESOLVED.** Session 2 did
+not touch them and deliberately did not resolve any of them in passing.
 
 ---
 
@@ -22,6 +26,33 @@ directly, it is why the loose spike filter is acceptable (a stray high bin adds
 feature noise but cannot corrupt a label that does not come from this file). If
 someone later derives labels from `tmpf_max`, that reasoning silently breaks and
 the model trains against its own noise. Do not do it.
+
+**That rationale is true but incomplete — it covers two uses of a running max
+and misses a third.** If a running max is ever used as a **truncation bound**
+(zeroing buckets below what has already been observed), a stray spike zeroes the
+bucket that settles — a hard, confident error rather than feature noise. Prior
+measurement: a plain running max exceeded the official high on **1.1% of NYC
+days, worst +4.4 °C**, from a spurious reading before a station outage. Recorded
+in full, with a mitigation that worked, in
+[forecast_extraction.md](forecast_extraction.md#a-caveat-that-belongs-with-the-stage-1-spike-filter).
+Not built — weigh it when truncation is actually on the table.
+
+---
+
+## The no-reanalysis rule
+
+> **Forecast inputs are archived as-issued forecasts. Never reanalysis.**
+
+ERA5 and every other reanalysis product is built using observations from *after*
+the valid time. Training on one leaks the future: the backtest looks excellent
+and the live model fails. Every row of the forecasts table is what a model
+actually predicted before the outcome was known, and the build asserts
+`lead_hours > 0` on every row (minimum observed lead: **+5h**).
+
+This also rules out **Open-Meteo's Historical Forecast API** — not reanalysis,
+but it stitches each valid hour from the freshest available run, so the
+effective lead is ~0–24h and unrecorded. If that source is ever added, use its
+Previous Runs API instead.
 
 ---
 
@@ -103,6 +134,96 @@ archive, not of this pipeline**, and it was left as-is.
 Nothing was filled, interpolated, or substituted to raise this number, and
 nothing should be.
 
+## What stage 2 produced
+
+`data/processed/KNYC_forecasts.parquet` — archived **as-issued** NBM forecasts
+for KNYC, the inputs for a model that **adjusts** an existing forecast rather
+than building one from scratch.
+
+| | |
+|---|---|
+| Rows | **201,445** |
+| Key | `(issue_time, target_time, lead_hours, model, member)` |
+| Models | `NBS` (leads 5–71h, 3-hourly), `NBE` (leads 17–359h, 12-hourly) |
+| Runs | 01/07/13/19 UTC, 4,380 of 4,384 cycles per model |
+| Coverage | 2023-01-01 → 2025-12-31 issue times; targets run to 2026-01-15 |
+| Raw cache | `data/raw/forecast/KNYC/nbm/<model>/YYYY-MM.parquet`, 72 files |
+| Units | °F throughout, unconverted — NBM ships whole-degree °F |
+
+Full detail: [forecast_extraction.md](forecast_extraction.md).
+
+### The day-boundary finding — read before writing any join
+
+> **The daily window is local STANDARD time, year round. Not the IANA zone.**
+
+NWS climate reports run midnight-to-midnight local *standard* time, so during
+DST the day runs **1 AM to 1 AM local**. Using `America/New_York` instead shifts
+the window an hour for ~8 months a year, which changed the observed daily max on
+**36 of 960 days (3.75%), worst 8.0 °F** — wider than a 2 °F bucket. Every one
+of those days falls inside EDT and none in standard time, which is the signature
+the mechanism predicts.
+
+`config.yaml` now carries `station.standard_utc_offset_hours: -5` as the thing
+that defines the window, with `timezone` kept as the **validation target**:
+`load_config` checks the stated offset against that zone's real January offset
+and raises on mismatch. A wrong value would error nowhere and silently shift
+every day boundary.
+
+**NBM's `txn` valid at 00Z on day D+1 is local day D's maximum** (12Z carries
+the overnight min). Verified by scoring shortest-lead forecasts against
+observed: MAE 1.90–2.06 °F at offset 0 versus 5.44–6.06 °F at ±1 day.
+
+What the data could *not* settle: standard time versus IANA. All four candidate
+windows scored within 0.17 °F, and on the seven days where they disagree the
+mean error was 4.000 °F against both, identically — forecast error swamps the
+one-hour difference. That question is answered by the NWS convention, which is
+why the offset is explicit config with a load-time check rather than inferred.
+
+### The bias finding — this is the signal, not a defect
+
+35,195 forecast/observed pairs, forecast `txn` vs stage 1's observed daily max.
+**Comparison only; neither dataset was corrected or reconciled.**
+
+- **Bias is flat across lead while MAE triples**: −0.78 °F at day 1 → −0.56 °F
+  at day 11, while MAE goes 1.97 → 5.53 °F. A bias that does not decay with lead
+  is not forecast difficulty — it is a systematic offset, exactly what a
+  bias-correction layer removes.
+- **The offset flips sign seasonally**: April **−1.93 °F**, June **+0.93 °F** —
+  a 2.9 °F swing. A single global intercept would be wrong in both directions
+  depending on month.
+- Pooled bias −0.69 °F, MAE 3.45 °F. Within ±2 °F: 51.5%.
+
+**Caveat that matters:** measured against stage 1's 30-minute bins, **not CLI**.
+Binning can only lower an observed max relative to the true peak, biasing this
+comparison toward looking warm-forecast. The *structure* (flat in lead, flipping
+in season) is robust; the exact magnitudes are not.
+
+### No ensemble members — a known reduction
+
+There are no members in this table. Open-Meteo's ensemble endpoint retains only
+a rolling ~3-month window and GEFS reforecast v12 ends in 2019, so member-level
+history for 2023–2025 exists only in operational GEFS GRIB2 (millions of
+byte-range requests to subset to a point). NBM's `tsd`/`xnd` standard deviations
+stand in. **They assume normality** where members would not. Revisit only if
+tail calibration fails.
+
+### Stage 2 verified behaviors
+
+- **Idempotency** — a second run reports `cached=72` and re-hits the network
+  zero times.
+- **Missing runs left absent** — 4 cycles per model (0.09%), all isolated, no
+  day missing all four. Nothing filled, interpolated, substituted, or carried
+  forward. The list prints on every build.
+- **Re-transmitted cycles collapsed** — 50 duplicate keys across two cycles;
+  46 identical (lossless), 4 disagreeing by 1 °F where **the later, corrected
+  bulletin is kept**. That correction may not be what was on the wire at trade
+  time; immaterial at 4 rows, but it is a convention, not an accident.
+- **No reanalysis** — asserted every build: zero rows with `lead_hours <= 0`,
+  minimum lead +5h. Only the IEM NBM archive is fetched.
+- **Stage 1 unchanged by the `http.py` extraction** — re-verified after the
+  refactor: `cached=36`, 52,534 bins / 38,817 populated, raw-file hashes
+  identical.
+
 ## Open decisions — UNRESOLVED, for the modeling session
 
 These are **not** recommendations awaiting implementation. They are genuinely
@@ -142,20 +263,32 @@ real. Do not resolve them silently in passing.
 - Note this is about **feature-side** coverage. The label itself comes from CLI
   (see the hard rule), so a day can have a valid label with poor intraday
   coverage — which is exactly why a threshold is needed.
+- **Stage 2 did not answer this.** Its validation report uses a ≥40-of-48-bin
+  cut to decide which days are trustworthy enough to compare a forecast
+  against. That is an **analysis convenience for one report**, not a project
+  threshold. Do not promote it to (c) because it happened to be used there —
+  (c) has to be decided on its own terms against the model actually chosen.
 
 ## Scope boundary
 
-Session 1 was data extraction only, and stayed there. Not built, deliberately:
-features, model, backtest, trading logic, live/real-time feed. The IEM 1-minute
-archive lags 18–36h and is a **training source only** — it cannot serve a
-real-time path, so do not wire one to it.
+Sessions 1 and 2 were data extraction only, and stayed there. Not built,
+deliberately: features, model, backtest, trading logic, live/real-time feed.
+
+Both archives are **training sources only**. The IEM 1-minute archive lags
+18–36h; the NBM archive is likewise historical. Neither can serve a real-time
+path, so do not wire one to them. A live path needs the current NBM bulletin
+feed, which is a different endpoint and is not built.
 
 ## Rebuilding
 
 ```bash
-python scripts/build_dataset.py              # fill cache gaps, rebuild, validate
+python scripts/build_dataset.py              # stage 1: 30-min observed series
 python scripts/build_dataset.py --no-fetch   # rebuild from cache, no network
 python scripts/build_dataset.py --force      # re-download every month
+
+python scripts/build_forecasts.py            # stage 2: as-issued forecasts
+python scripts/build_forecasts.py --no-fetch # rebuild from cache, no network
+python scripts/build_forecasts.py --force    # re-download every month
 ```
 
 Uses the `machine_learning` conda env (pandas 3.0.2, requests, pyarrow, PyYAML,
@@ -165,3 +298,11 @@ matplotlib).
 can be changed in [config.yaml](../config.yaml) and replayed with `--no-fetch`
 at no cost to the service and no loss of history. Never edit files in
 `data/raw/` in place.
+
+That applies to the forecast raw layer too, and it is how the **anticipated
+widening** gets paid for: the derived forecasts table carries only the 10-field
+NBS/NBE intersection, but sky cover, wind and precipitation are sitting in raw,
+unfetched-again, one `--no-fetch` replay away. They were left out to avoid
+structurally-null columns in a union table, **not** because they were judged
+unnecessary — clear-and-calm versus overcast-and-windy is a strong signal for a
+daily maximum and a feature session will likely want them back.
