@@ -6,9 +6,10 @@ Loading is the only place that reads YAML; every other module takes a Config.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Sequence
+from zoneinfo import ZoneInfo
 
 import yaml
 
@@ -31,6 +32,12 @@ class Station:
     id: str
     network_id: str
     timezone: str
+    standard_utc_offset_hours: int
+
+    @property
+    def standard_offset(self) -> timedelta:
+        """The daily window's offset from UTC. Fixed year round, not the zone."""
+        return timedelta(hours=self.standard_utc_offset_hours)
 
 
 @dataclass(frozen=True)
@@ -134,6 +141,7 @@ def _check(cfg: Config) -> None:
             "station.network_id is required and must be looked up for this "
             "station -- it is deliberately not derived from station.id"
         )
+    _check_standard_offset(cfg.station)
     if cfg.date_range.start > cfg.date_range.end:
         raise ValueError(
             f"date_range.start ({cfg.date_range.start}) is after end ({cfg.date_range.end})"
@@ -142,3 +150,23 @@ def _check(cfg: Config) -> None:
         raise ValueError("variables must include 'tmpf' -- it is the target column")
     if cfg.qc.spike_window % 2 == 0:
         raise ValueError("qc.spike_window must be odd so the rolling median can be centered")
+
+
+def _check_standard_offset(station: Station) -> None:
+    """Fail loudly if the stated standard offset is not the zone's real one.
+
+    The offset is what defines the daily window, so a wrong value would not
+    error anywhere -- it would silently shift every day boundary by an hour.
+    January is used because every northern-hemisphere zone is on standard time
+    then; the check is a cross-check of two explicit facts, not a derivation.
+    """
+    zone = ZoneInfo(station.timezone)
+    actual = datetime(2024, 1, 15, 12, tzinfo=zone).utcoffset()
+    stated = station.standard_offset
+    if actual != stated:
+        raise ValueError(
+            f"station.standard_utc_offset_hours is "
+            f"{station.standard_utc_offset_hours}, but {station.timezone} is at "
+            f"{actual} in January. The daily window is defined by this offset, "
+            f"so a wrong value would shift every day boundary silently."
+        )

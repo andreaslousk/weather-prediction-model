@@ -3,3 +3,8 @@ __pycache__/
 *.pyc
 .venv/
 .DS_Store
+
+# Rendered inspection output. The tool that produces it (scripts/inspect_views.py)
+# IS tracked -- it grows with the stages it inspects, so it is project state.
+# These PNGs are just its output and are regenerated on demand.
+inspect_out/
