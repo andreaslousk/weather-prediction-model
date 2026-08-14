@@ -56,7 +56,7 @@ def main() -> int:
     path = cfg.processed_dir / f"{fcfg.nbm.station_id}_forecasts.parquet"
     build.write(frame, path)
 
-    validate.run_all(frame, cfg)
+    validate.run_all(frame, cfg, fcfg)
 
     print(f"\nwrote {len(frame):,} rows -> {path}")
     return 0

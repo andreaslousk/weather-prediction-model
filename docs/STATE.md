@@ -207,6 +207,26 @@ byte-range requests to subset to a point). NBM's `tsd`/`xnd` standard deviations
 stand in. **They assume normality** where members would not. Revisit only if
 tail calibration fails.
 
+### 2026-05 is a hard boundary for extending the range
+
+Measured 2026-08-14: the IEM MOS archive served 01/07/13/19Z through **2026-04**,
+then **00/06/12/18Z from 2026-05** — and **NBE dropped from four cycles a day to
+two (00/12Z only)**. The 2023–2025 dataset sits entirely inside the old regime
+and is unaffected.
+
+**Widening `date_range` past 2026-04 is a regime change, not a config edit.**
+NBE's cadence halves, so a panel spanning the boundary holds two different
+sampling rates for the same model; and every run hour shifts by one, so the
+same nominal `lead_hours` means a run issued at a different time of day either
+side of it. Updating `forecast.nbm.run_hours_utc` silences the run-coverage
+report without fixing any of that. The options are: stop at 2026-04, model the
+regimes separately, or carry an explicit regime flag. Detail in
+[forecast_extraction.md](forecast_extraction.md#the-run-hours-have-since-changed--read-before-extending-the-range).
+
+Measured at the same time: the MOS archive lags real time by **~5h**, far less
+than the 1-minute archive's 18–36h. The shared `lag_days: 3` is conservative
+for it, deliberately.
+
 ### Stage 2 verified behaviors
 
 - **Idempotency** — a second run reports `cached=72` and re-hits the network

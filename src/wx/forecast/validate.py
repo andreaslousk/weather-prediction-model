@@ -12,9 +12,9 @@ import pandas as pd
 
 from ..config import Config
 from ..dayboundary import local_standard_index
+from ..validate import bins_per_day
+from .config import ForecastConfig
 from .keys import KEY_COLUMNS
-
-RUN_HOURS = (1, 7, 13, 19)
 
 # Analysis convenience ONLY -- how many 30-minute bins a day must have before
 # its observed maximum is trustworthy enough to compare a forecast against.
@@ -22,8 +22,11 @@ RUN_HOURS = (1, 7, 13, 19)
 # threshold for a valid training day, it is UNRESOLVED, and it must be decided
 # on its own terms against the model actually chosen. Do not promote this
 # number to that role because it happened to be used here.
+#
+# Duplicated deliberately in scripts/inspect_views.py rather than shared: a
+# single importable constant would look like the project's threshold, which is
+# exactly what (c) has not decided. See docs/forecast_extraction.md.
 COMPARISON_MIN_BINS = 40
-BINS_PER_DAY = 48
 
 
 def report_structure(frame: pd.DataFrame) -> None:
@@ -47,12 +50,23 @@ def report_structure(frame: pd.DataFrame) -> None:
     print(pd.crosstab(bands, frame.model).to_string())
 
 
-def report_runs(frame: pd.DataFrame, cfg: Config) -> None:
+def report_runs(frame: pd.DataFrame, cfg: Config, fcfg: ForecastConfig) -> None:
+    """Cycles present vs expected.
+
+    Run hours come from config, never a literal here. THE SERVICE HAS CHANGED
+    THEM: 01/07/13/19Z through 2026-04, then 00/06/12/18Z from 2026-05 (and NBE
+    dropped to 00/12Z only). The configured 01/07/13/19 is correct for the
+    2023-2025 range and wrong for anything past April 2026 -- extending the
+    range means updating `forecast.nbm.run_hours_utc`, and this report is what
+    will tell you, by showing every cycle as missing.
+    """
     print("\n=== RUN COVERAGE ===")
+    run_hours = tuple(fcfg.nbm.run_hours_utc)
     days = pd.date_range(cfg.date_range.start, cfg.date_range.end, freq="D", tz="UTC")
     expected = pd.DatetimeIndex(
-        [d + pd.Timedelta(hours=h) for d in days for h in RUN_HOURS]
+        [d + pd.Timedelta(hours=h) for d in days for h in run_hours]
     )
+    print(f"  expected cycles: {list(run_hours)} UTC, from config")
     for model, sub in frame.groupby("model"):
         got = pd.DatetimeIndex(sorted(sub.issue_time.unique()))
         missing = expected.difference(got)
@@ -87,7 +101,7 @@ def sanity_vs_stage1(frame: pd.DataFrame, cfg: Config) -> None:
     )
     print(f"  observed days available            : {len(daily):,}")
     good = daily[daily.n_bins >= COMPARISON_MIN_BINS]
-    print(f"  usable for comparison (>={COMPARISON_MIN_BINS} of {BINS_PER_DAY} bins): {len(good):,}")
+    print(f"  usable for comparison (>={COMPARISON_MIN_BINS} of {bins_per_day(cfg)} bins): {len(good):,}")
     print(f"    ^ analysis convenience only -- NOT open decision (c)")
 
     mx = frame[frame.txn_kind == "max"].copy()
@@ -127,9 +141,9 @@ def confirm_no_reanalysis(frame: pd.DataFrame) -> None:
     print("  cached, or joined anywhere in this pipeline.")
 
 
-def run_all(frame: pd.DataFrame, cfg: Config) -> None:
+def run_all(frame: pd.DataFrame, cfg: Config, fcfg: ForecastConfig) -> None:
     report_structure(frame)
-    report_runs(frame, cfg)
+    report_runs(frame, cfg, fcfg)
     report_daily_max(frame)
     confirm_no_reanalysis(frame)
     sanity_vs_stage1(frame, cfg)

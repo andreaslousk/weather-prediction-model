@@ -50,6 +50,45 @@ Two NBM (National Blend of Models) products, both **point-station** forecasts:
 Runs are archived at **01, 07, 13, 19 UTC** — four cycles a day, not hourly.
 (Before 2020-02-25 the service archived 00/07/12/19; that is outside our range.)
 
+### The run hours have since changed — read before extending the range
+
+Measured against the live service on 2026-08-14:
+
+| Period | NBS | NBE |
+|---|---|---|
+| through **2026-04** | 01/07/13/19Z | 01/07/13/19Z |
+| from **2026-05** | 00/06/12/18Z | **00/12Z only** |
+
+Probed at monthly intervals: 2026-04-15 still returns 01/07/13/19; 2026-05-15
+returns 00/06/12/18. The transition falls between those dates.
+
+**This does not affect the 2023–2025 dataset**, which is entirely inside the
+old regime, and `forecast.nbm.run_hours_utc: [1, 7, 13, 19]` is correct for it.
+
+> **2026-05 is a HARD BOUNDARY for any range extension. Do not widen
+> `date_range` past it and assume the panel is homogeneous.**
+
+Updating `run_hours_utc` is the smallest part of the problem, and treating it as
+the whole fix is the mistake to avoid:
+
+- **NBE halves.** It drops from four cycles a day to **two (00/12Z only)**. A
+  range spanning the boundary silently contains two different sampling
+  cadences for the same model — roughly half as many extended-range forecasts
+  per day after the change. Any per-day count, any "forecasts available at
+  lead N" feature, and any sample weighting computed across the boundary is
+  comparing two different regimes.
+- **Every lead time shifts by an hour.** Runs move 01→00, 07→06, and so on, so
+  the lead-hour grid after the change is offset from the one before it. Lead
+  time is part of the key, so the same nominal `lead_hours` value means a run
+  issued at a different time of day either side of the boundary.
+- **The run-coverage report is the tripwire**, not the fix. It reads run hours
+  from config, so a stale value shows every cycle as missing rather than
+  failing silently. Believe it and treat the extension as a regime change.
+
+The honest options for a range that crosses it are: stop at 2026-04, model the
+two regimes separately, or carry an explicit regime flag. None of those is a
+config edit.
+
 **The station id is `KNYC`** for this service — unlike the 1-minute ASOS
 endpoint, which files the same station under `NYC`. As in stage 1 this is an
 explicit per-station config value and is **never derived**:
@@ -315,6 +354,22 @@ files under `data/raw/` in place.
   unchanged.
 - **Idempotent.** A complete month on disk is never re-requested; a second run
   reports `cached=72`. An interrupted backfill resumes.
+- **Archive lag: measured, not assumed.** This stage reuses stage 1's
+  `date_range.lag_days: 3` to decide when a month has stopped growing. That
+  value was measured for the 1-minute ASOS archive (18–36h), so it was checked
+  here too rather than left borrowed: on 2026-08-14 the newest archived MOS run
+  for KNYC was **4.9h old** for both NBS and NBE. The MOS archive is therefore
+  roughly *five times fresher* than the one the constant was derived from, and
+  a 3-day window is conservative by a wide margin — it costs a few redundant
+  requests near the range end and cannot cause a month to be cached
+  incomplete. Left shared rather than split into a per-source value, because
+  one conservative number is easier to reason about than two tuned ones.
+- **The 40-bin comparison cut is duplicated on purpose.** It appears in both
+  `forecast/validate.py` and `scripts/inspect_views.py` rather than being
+  shared from one module. A single importable constant would read as *the
+  project's* per-day coverage threshold — which is open decision (c), and
+  undecided. Two local analysis constants that happen to agree are the honest
+  representation. If (c) is ever settled, that is when it earns one home.
 - **Chunked and throttled.** Monthly chunks snapped to calendar boundaries, one
   request per 2s, exponential backoff with jitter on 429/5xx.
 - **One location.** Everything above is validated for KNYC only.
