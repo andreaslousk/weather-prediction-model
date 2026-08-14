@@ -45,7 +45,13 @@ def parse_1min_csv(text: str, variables: Sequence[str]) -> pd.DataFrame:
 
 
 def empty_frame(variables: Sequence[str]) -> pd.DataFrame:
-    frame = pd.DataFrame({"timestamp_utc": pd.Series(dtype="datetime64[ns, UTC]")})
+    """Shape returned when nothing is cached at all.
+
+    The timestamp dtype must match what `parse_1min_csv` produces (microsecond
+    resolution under pandas 3), or concatenating this with real months would
+    disagree on dtype.
+    """
+    frame = pd.DataFrame({"timestamp_utc": pd.Series(dtype="datetime64[us, UTC]")})
     for column in variables:
         frame[column] = pd.Series(dtype="float64")
     return frame
