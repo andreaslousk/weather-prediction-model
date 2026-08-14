@@ -61,10 +61,18 @@ def build_forecasts(cfg: Config, fcfg: ForecastConfig,
         if raw.empty:
             log.warning("%s: no cached months for %s..%s", model, start, end)
             continue
-        keyed = add_keys(raw, cfg.station, model)
-        missing = [c for c in VALUE_COLUMNS if c not in keyed.columns]
+        # Check the raw frame BEFORE keying it. `add_keys` reads `txn`
+        # directly, so keying a month that lacks it raises an opaque
+        # AttributeError and this guard never fires -- which is exactly the
+        # case it was written for (a month the archive returned empty).
+        missing = [c for c in VALUE_COLUMNS if c not in raw.columns]
         if missing:
-            raise ValueError(f"{model}: cached raw is missing {missing}")
+            raise ValueError(
+                f"{model}: cached raw is missing {missing}. An empty month "
+                f"reaches here as a header-only frame; re-fetch that month or "
+                f"narrow the range rather than keying it."
+            )
+        keyed = add_keys(raw, cfg.station, model)
         frames.append(keyed[list(OUTPUT_COLUMNS)])
         log.info("%s: %d rows keyed", model, len(keyed))
 
