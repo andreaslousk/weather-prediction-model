@@ -161,8 +161,32 @@ every hour of the day. The gaps are not concentrated in the afternoon, so they
 do not systematically hide daily peaks — they cost sample size rather than
 biasing the target.
 
+### Two coverage denominators — do not quote them interchangeably
+
+The build prints **two** coverage percentages. They are both correct and they
+measure different things, so quoting one as "the" coverage will eventually
+contradict the other:
+
+| Number | Where | Denominator |
+|---|---|---|
+| **73.2% of grid** | QC report | Every minute between the **first and last observation actually returned**. If the archive is short at either end, the grid shrinks with it |
+| **73.89% of bins** | Resampled-series report | Every 30-minute bin the series holds |
+| **`pct_missing` per month** | Coverage-by-month table | What a **complete calendar month would hold** (`days_in_month × bins_per_day`), so it counts bins absent from the frame *and* bins present but null |
+
+The monthly denominator is the strict one and the right one for decisions (a)
+and (c). It is derived from `resample.bin` rather than hardcoded, so changing
+the bin size cannot silently produce wrong coverage numbers.
+
 **Nothing was done about this.** No gap was filled, interpolated, or
 substituted, and the date range was not narrowed. Raising the coverage number
 depends on modeling decisions that have not been made yet, and every available
 route trades something real. The choices are recorded as open decisions in
 [STATE.md](STATE.md) — they belong to the modeling session, not to extraction.
+
+## Timestamp resolution
+
+Cached raw, parsed frames and `parse.empty_frame` all use
+`datetime64[us, UTC]` — microsecond resolution, which is what pandas 3 produces
+from `to_datetime(..., utc=True)`. `empty_frame` is only reachable when zero
+months are cached, but it declares the same dtype anyway so the two can never
+disagree on concat.
