@@ -1,14 +1,21 @@
 # Project state — start here
 
-Written at the close of **session 3 (label extraction)**, 2026-08-24, so the
-next session can start cold. If you read one thing first, read
-[the hard downstream rule](#the-hard-downstream-rule); if you read two, read
-[the no-reanalysis rule](#the-no-reanalysis-rule); if you read three, read
-[what stage 3 produced](#what-stage-3-produced) — the label series the hard
-downstream rule pointed at now actually exists.
+Written at the close of **session 4 (housekeeping — CLAUDE.md conventions)**,
+2026-08-24, so the next session can start cold. If you read one thing first,
+read [the hard downstream rule](#the-hard-downstream-rule); if you read two,
+read [the no-reanalysis rule](#the-no-reanalysis-rule); if you read three,
+read [what stage 3 produced](#what-stage-3-produced) — the label series the
+hard downstream rule pointed at now actually exists.
 
 Stages 1, 2 and 3 are **complete**. No modeling, no features, no trading
 logic, and no real-time path exists yet — by design, not omission.
+
+**Session 4 was housekeeping, not a stage.** It formalized conventions that
+stages 1–3 had already converged on by repetition — PR title/body shape, the
+gate-response shape, a "confirmed vs. assumed" claim-tagging convention, and a
+clarification that a raw path added at a new location (never a rule-5
+violation) differs from editing an existing raw file in place. Changes are in
+CLAUDE.md §5, §10, §11. No code, data, or (a)/(b)/(c) touched.
 
 **The three open decisions (a), (b) and (c) remain UNRESOLVED.** Sessions 2
 and 3 did not touch them and deliberately did not resolve any of them in

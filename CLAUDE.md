@@ -47,6 +47,12 @@ Never edit anything under `data/raw/` in place. Every derivation must be
 replayable from cache with `--no-fetch`, at no network cost. Changing a
 parameter means re-deriving, never re-writing raw.
 
+A raw path that never received a value because the source never exposed it
+(e.g. stage 3's `revisions.py` adding transmission history at a new path) is a
+completeness gap, not a rule-5 violation. Only editing the contents of an
+existing raw file in place is. This pattern never deletes or replaces an
+existing raw file — only adds to the layer, at new paths.
+
 ## 6. No reanalysis, ever
 
 Forecast inputs are **archived as-issued forecasts only**. ERA5 and every other
@@ -89,6 +95,17 @@ rule**. A missing per-entity value is a load-time error, never a guess.
   built. It is read-only with respect to `data/` and writes PNGs to the ignored
   `inspect_out/`. **Each stage adds views for what it produced**, or the tool
   drifts away from the stages it inspects. `--list` shows what exists.
+- Every session ends by hand-updating STATE.md's opening "written at the close
+  of session N" line. No tooling generates this — it is a manual checklist
+  item, not automatic.
+
+### PR conventions
+
+- Stage PRs: `Stage N: <what it produces>`.
+- Non-stage PRs: `Chore: <what it does>`.
+- Required body sections: what was built and why · gate outcomes (decision +
+  why alternatives were rejected) · coverage/verification numbers · explicit
+  (a)/(b)/(c) touch check.
 
 ## 11. Gate discipline — show, propose, WAIT
 
@@ -101,6 +118,13 @@ library choice — print the evidence, state a proposal with its trade-off, and
 no one is available to confirm, stop there and write the proposal into your
 output — do all the work that does not depend on the answer, and leave the
 gated part undone. Do not resolve these in passing while doing something else.
+
+**Every gate response states:** what changed · what was confirmed this
+session versus carried in as assumption · what's still open/unresolved ·
+explicit (a)/(b)/(c)-or-other-open-decision touch check (yes/no, how).
+
+**Confirmed, not assumed:** tag every non-trivial claim in a gate response or
+doc `verified-this-session` or `carried-in-unverified`.
 
 ## 12. The open decisions stay open
 
