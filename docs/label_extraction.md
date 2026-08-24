@@ -388,7 +388,12 @@ future work.
 Full lead-by-lead and month-by-month tables are printed by
 `scripts/build_labels.py` on every run and are not reproduced in full here.
 
-## Bearing on the open decisions — still UNRESOLVED
+## Bearing on the open decisions — RESOLVED in session 5
+
+> **Superseded.** (a), (b) and (c) were resolved at the session-5 gates; see
+> [STATE.md](STATE.md#gate-outcomes--a-b-and-c-resolved-in-session-5) and
+> [feature_engineering.md](feature_engineering.md#gate-outcomes). The note below
+> is kept as the reasoning that was available at the time.
 
 (a), (b), (c) in `STATE.md` are not touched by this stage and are not
 resolved here. One fact from this session bears on how they should

@@ -29,11 +29,22 @@ log = logging.getLogger(__name__)
 # that are structurally absent for one model, making "this model never had this
 # field" indistinguishable from "this value is missing".
 #
-# Sky cover, wind and precipitation stay in the raw layer as an ANTICIPATED
-# WIDENING, not as fields judged unnecessary: clear-and-calm versus
-# overcast-and-windy is a strong signal for a daily maximum, and a feature
-# session will very likely want them. Widening is a --no-fetch replay away.
-VALUE_COLUMNS = ("tmp", "tsd", "txn", "xnd", "dpt", "dsd")
+# WIDENED IN SESSION 5 (feature engineering), which is the session stage 2
+# anticipated: sky cover, wind, solar and precipitation were always in the raw
+# layer, left out of the derived table only to avoid structurally-null columns.
+# Verified across all 72 cached raw months that both NBS and NBE carry every
+# name below, so the intersection property is preserved -- `vis`, `cig`, `p06`
+# and `t03` are deliberately still excluded because they are NBS-only and would
+# reintroduce exactly the union problem this tuple exists to prevent.
+#
+# Paid for by the immutable raw layer: this was a `--no-fetch` replay, no
+# network, no raw file touched, and every pre-existing value byte-identical.
+VALUE_COLUMNS = (
+    "tmp", "tsd", "txn", "xnd", "dpt", "dsd",
+    # Widened: clear-and-calm versus overcast-and-windy is a strong signal for
+    # a daily maximum, and `sol` (solar radiation) is the most direct driver.
+    "sky", "wsp", "wdr", "gst", "sol", "p12", "q12",
+)
 
 OUTPUT_COLUMNS = (
     "issue_time",

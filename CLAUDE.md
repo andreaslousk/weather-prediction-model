@@ -121,14 +121,28 @@ gated part undone. Do not resolve these in passing while doing something else.
 
 **Every gate response states:** what changed · what was confirmed this
 session versus carried in as assumption · what's still open/unresolved ·
-explicit (a)/(b)/(c)-or-other-open-decision touch check (yes/no, how).
+explicit open-decision touch check (yes/no, how) against whatever STATE.md
+currently lists as open.
 
 **Confirmed, not assumed:** tag every non-trivial claim in a gate response or
 doc `verified-this-session` or `carried-in-unverified`.
 
 ## 12. The open decisions stay open
 
-(a), (b) and (c) in STATE.md are **UNRESOLVED**. They are not recommendations
-awaiting implementation. An analysis cut made for one report does not answer
-(c) and must not be promoted into the project's answer. Resolve them
-deliberately, against the model actually chosen, or leave them open.
+**(a), (b) and (c) were resolved at the session-5 gates** — see STATE.md's
+[gate outcomes](docs/STATE.md#gate-outcomes--a-b-and-c-resolved-in-session-5).
+They are closed; do not reopen them in passing either.
+
+The rule they existed to enforce is not closed, and now applies to STATE.md's
+**"what is still open after stage 4"** list: those items are not
+recommendations awaiting implementation. An analysis cut made for one report
+does not answer them and must not be promoted into the project's answer.
+Resolve them deliberately, against the model actually chosen, or leave them
+open.
+
+Two specifics carried over from how (a)/(b)/(c) were closed:
+
+- `coverage_ok` is **emitted, not applied**. The build drops no row on it.
+  Whether training filters, weights, or just reads it is still open.
+- (a)'s "no sample weighting" was a decision about the *feature stage*, not a
+  ban on ever weighting.
