@@ -49,6 +49,7 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 from wx.config import load_config  # noqa: E402
 from wx.dayboundary import local_standard_index  # noqa: E402
 from wx.forecast.config import load_forecast_config  # noqa: E402
+from wx.label.config import load_label_config  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "inspect_out"
 
@@ -172,6 +173,29 @@ def _forecasts(cfg) -> pd.DataFrame | None:
     if not path.exists():
         return None
     return pd.read_parquet(path)
+
+
+def _labels(cfg) -> pd.DataFrame | None:
+    lcfg = load_label_config()
+    path = cfg.processed_dir / f"{lcfg.cli.station_id}_labels.parquet"
+    if not path.exists():
+        return None
+    return pd.read_parquet(path)
+
+
+def _labels_daily_max(cfg) -> pd.DataFrame | None:
+    """CLI labels reshaped to match `_observed_daily_max`'s (day -> max) shape.
+
+    No `min_bins` cut here: unlike the 30-minute series, a CLI label day is
+    either the officially settled daily max or it is absent -- there is no
+    partial-coverage case to filter, which is exactly the property that makes
+    it the label source rather than `tmpf_max` (CLAUDE.md rule 1).
+    """
+    labels = _labels(cfg)
+    if labels is None:
+        return None
+    good = labels.dropna(subset=["tmax_f"]).set_index("local_day")[["tmax_f"]]
+    return good.rename(columns={"tmax_f": "observed_max"})
 
 
 def _observed_daily_max(cfg, min_bins: int = 40) -> pd.DataFrame | None:
@@ -443,6 +467,85 @@ def bias_month(cfg, style: Style, **_):
     _title(ax, "The bias flips sign with the season",
            f"April {by.get(4, float('nan')):+.2f} °F vs June {by.get(6, float('nan')):+.2f} °F — "
            "a single global intercept would be wrong in both directions",
+           style)
+    fig.tight_layout()
+    return fig
+
+
+# --------------------------------------------------------------------------
+# Stage 3 views
+# --------------------------------------------------------------------------
+@view("label_coverage", "stage 3: CLI label coverage by month — the labels table, not the feature series")
+def label_coverage(cfg, style: Style, **_):
+    labels = _labels(cfg)
+    if labels is None:
+        return None
+    present = labels.dropna(subset=["tmax_f"])
+    expected = pd.date_range(cfg.date_range.start, cfg.date_range.end, freq="D")
+    by_month = pd.DataFrame({"day": expected}).assign(
+        present=lambda d: d.day.isin(present.local_day), month=lambda d: d.day.dt.to_period("M")
+    ).groupby("month").present.agg(["sum", "size"])
+    pct = 100 * by_month["sum"] / by_month["size"]
+
+    fig, ax = _figure(style, figsize=(11, 4.4))
+    ramp = style.seq_cmap(np.clip(pct.to_numpy() / 100, 0.15, 1.0))
+    ax.bar(range(len(pct)), pct.to_numpy(), color=ramp, width=0.72, zorder=3)
+    missing_months = [i for i, v in enumerate(pct.to_numpy()) if v < 100]
+    for i in missing_months:
+        ax.text(i, pct.to_numpy()[i] - 3, f"{pct.index[i]}", color=style.ink_secondary,
+                fontsize=8.5, ha="center", va="top", rotation=90)
+
+    ax.set_xticks(range(len(pct)))
+    ax.set_xticklabels([str(p) if p.month in (1, 4, 7, 10) else ""
+                        for p in pct.index], rotation=0)
+    ax.set_ylim(0, 105)
+    ax.set_ylabel("% of days with a CLI label")
+    overall = 100 * present.local_day.nunique() / len(expected)
+    _title(ax, "CLI label coverage by month",
+           f"{cfg.station.id} · {overall:.1f}% overall vs stage 1's 73.9% feature-series coverage · "
+           f"{len(missing_months)} month(s) short a day, nothing filled",
+           style)
+    fig.tight_layout()
+    return fig
+
+
+@view("label_bias_lead", "stage 3: bias/MAE by lead time against real CLI labels, vs the old provisional numbers")
+def label_bias_lead(cfg, style: Style, **_):
+    fc, daily = _forecasts(cfg), _labels_daily_max(cfg)
+    if fc is None or daily is None:
+        return None
+    mx = fc[fc.txn_kind == "max"].copy()
+    mx["lead_day"] = (mx.lead_hours / 24).astype(int) + 1
+    joined = mx.join(daily, on="target_local_day", how="inner")
+    joined["error"] = joined.txn - joined.observed_max
+    by = joined.groupby("lead_day").error.agg(bias="mean", mae=lambda s: s.abs().mean())
+
+    # The numbers this view supersedes: stage 2's sanity check measured against
+    # stage 1's 30-minute bins, flagged there as provisional pending CLI labels.
+    # See docs/forecast_extraction.md's "Sanity check against stage 1".
+    PRIOR_POOLED_BIAS = -0.69
+    PRIOR_POOLED_MAE = 3.45
+
+    fig, ax = _figure(style, figsize=(9.5, 4.6))
+    ax.axhline(0, color=style.axis, linewidth=1.2, zorder=2)
+    ax.plot(by.index, by.mae, color=style.series_2, linewidth=2.0,
+            marker="o", markersize=8, label="MAE (vs CLI)", zorder=4)
+    ax.plot(by.index, by.bias, color=style.series_1, linewidth=2.0,
+            marker="o", markersize=8, label="bias (vs CLI)", zorder=5)
+    ax.axhline(PRIOR_POOLED_BIAS, color=style.series_1, linewidth=1.3,
+               linestyle=":", zorder=3, label=f"prior pooled bias {PRIOR_POOLED_BIAS:+.2f} (vs stage 1 bins)")
+    ax.axhline(PRIOR_POOLED_MAE, color=style.series_2, linewidth=1.3,
+               linestyle=":", zorder=3, label=f"prior pooled MAE {PRIOR_POOLED_MAE:.2f} (vs stage 1 bins)")
+
+    pooled_bias = joined.error.mean()
+    pooled_mae = joined.error.abs().mean()
+    ax.set_xlabel("lead (days ahead)")
+    ax.set_ylabel("°F")
+    ax.set_xticks(by.index)
+    _legend(ax, style, loc="upper left")
+    _title(ax, "Re-measured against the real CLI label",
+           f"pooled bias {pooled_bias:+.2f} °F (was {PRIOR_POOLED_BIAS:+.2f}), "
+           f"pooled MAE {pooled_mae:.2f} °F (was {PRIOR_POOLED_MAE:.2f}) · comparison only",
            style)
     fig.tight_layout()
     return fig

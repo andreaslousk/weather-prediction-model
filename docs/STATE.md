@@ -1,15 +1,21 @@
 # Project state — start here
 
-Written at the close of **session 2 (forecast extraction)**, 2026-08-05, so the
+Written at the close of **session 3 (label extraction)**, 2026-08-24, so the
 next session can start cold. If you read one thing first, read
 [the hard downstream rule](#the-hard-downstream-rule); if you read two, read
-[the no-reanalysis rule](#the-no-reanalysis-rule).
+[the no-reanalysis rule](#the-no-reanalysis-rule); if you read three, read
+[what stage 3 produced](#what-stage-3-produced) — the label series the hard
+downstream rule pointed at now actually exists.
 
-Stages 1 and 2 are **complete**. No modeling, no features, no trading logic, and
-no real-time path exists yet — by design, not omission.
+Stages 1, 2 and 3 are **complete**. No modeling, no features, no trading
+logic, and no real-time path exists yet — by design, not omission.
 
-**The three open decisions (a), (b) and (c) remain UNRESOLVED.** Session 2 did
-not touch them and deliberately did not resolve any of them in passing.
+**The three open decisions (a), (b) and (c) remain UNRESOLVED.** Sessions 2
+and 3 did not touch them and deliberately did not resolve any of them in
+passing. Session 3 did surface one fact that bears on how (a) should
+eventually be weighed — see
+[label_extraction.md's note on the open decisions](label_extraction.md#bearing-on-the-open-decisions--still-unresolved)
+— but the decision itself is untouched.
 
 ---
 
@@ -36,6 +42,10 @@ days, worst +4.4 °C**, from a spurious reading before a station outage. Recorde
 in full, with a mitigation that worked, in
 [forecast_extraction.md](forecast_extraction.md#a-caveat-that-belongs-with-the-stage-1-spike-filter).
 Not built — weigh it when truncation is actually on the table.
+
+**As of session 3, "the official CLI daily max" is no longer a forward
+reference.** `data/processed/KNYC_labels.parquet` is that series — see
+[what stage 3 produced](#what-stage-3-produced).
 
 ---
 
@@ -181,6 +191,9 @@ why the offset is explicit config with a load-time check rather than inferred.
 
 ### The bias finding — this is the signal, not a defect
 
+**Superseded by session 3's re-run against real CLI labels — see below.** Kept
+here as the historical, provisional measurement; the numbers below are current.
+
 35,195 forecast/observed pairs, forecast `txn` vs stage 1's observed daily max.
 **Comparison only; neither dataset was corrected or reconciled.**
 
@@ -197,6 +210,10 @@ why the offset is explicit config with a load-time check rather than inferred.
 Binning can only lower an observed max relative to the true peak, biasing this
 comparison toward looking warm-forecast. The *structure* (flat in lead, flipping
 in season) is robust; the exact magnitudes are not.
+
+**Session 3 confirmed that caveat by measurement**: re-run against CLI labels,
+pooled bias moved to −0.42 °F (less negative, as the caveat predicted) and MAE
+to 3.35 °F. Full re-run in [what stage 3 produced](#what-stage-3-produced).
 
 ### No ensemble members — a known reduction
 
@@ -244,6 +261,148 @@ for it, deliberately.
   refactor: `cached=36`, 52,534 bins / 38,817 populated, raw-file hashes
   identical.
 
+## What stage 3 produced
+
+`data/processed/KNYC_labels.parquet` — the official NWS Daily Climate Report
+(CLI) daily maximum for KNYC. **This is the label**, per the hard downstream
+rule above; nothing else in this project is.
+
+| | |
+|---|---|
+| Rows (days) | **1,094** |
+| Key | `local_day` (local **standard**-time calendar day) |
+| Coverage | requested 2023-01-01 → 2025-12-31 (1,096 days); **1,094 present (99.82%)** |
+| Missing | `2025-06-02`, `2025-06-03` — absent upstream, left absent, never filled |
+| Raw cache | `data/raw/label/KNYC/cli/YYYY.json`, 3 files (JSON, not parquet — see full doc) |
+| `tmax_f` range | 19 .. 99 °F, inside plausibility bounds |
+
+### Gate 0 — CLI chosen, GHCN-Daily TMAX rejected
+
+Before any fetch: is CLI directly obtainable, and is GHCN-Daily TMAX an
+acceptable proxy or a silent rule-1 violation (an earlier, abandoned branch of
+this project used GHCN in place of CLI without documenting the substitution)?
+
+**CLI is directly obtainable** via IEM's `/json/cli.py`, which parses the
+actual archived `CLINYC` bulletins (WFO OKX) — verified against the raw
+bulletin text on a spot check, not just trusted from the JSON.
+
+**GHCN-Daily TMAX was rejected, not just deprioritized.** For `USW00094728`
+(confirmed = Central Park), every sampled day's GHCN TMAX carries source flag
+`W` — "WBAN/ASOS Summary of the Day from NCDC's Integrated Surface Data
+(ISD)" — never `1` (CF6/CLI). GHCN's TMAX for this station is NCEI's own
+resummarization of ISD observations, not the CLI report, under the same
+variable name. Using it would have been the same mistake rule 1 bans, just
+laundered through NCEI's pipeline. Full evidence and the CLI-vs-GHCN table:
+[label_extraction.md](label_extraction.md#gate-0--cli-vs-ghcn-daily-resolved-before-any-fetch).
+
+Also verified: `USW00094728` = Central Park (confirmed via NCEI station
+detail); Meteostat's `72506` → `USW00014704` = Otis ANG Base, MA, not Central
+Park (confirmed, correctly excluded).
+
+### Day boundary — confirmed, not remapped
+
+CLI's own day is defined as midnight-to-midnight **local standard time**,
+identical to this project's convention — so `local_day` is CLI's `valid` field
+taken as-is, no offset applied (unlike NBM's `txn`, which needed one).
+Corroborated on the full 1,094-row table: bulletins are issued a median of
+**1.35h** after the local-standard midnight that closes the day they report
+on (p1 1.27h, p99 5.38h). 11 rows (1.0%) are timing outliers, reported not
+dropped. Detail:
+[label_extraction.md](label_extraction.md#day-boundary-confirmation--no-remapping-applied).
+
+### CLI revision — corrected, this was wrong when first written down
+
+**A follow-up session found and fixed a false claim in this document.** Gate
+0 originally stated "no revision mechanism was observed" for CLI. That was
+wrong: the initial build had already found one `CCA` (corrected) bulletin
+in-sample, and a systematic re-check of every `product` id's shape (not just
+the timing-outlier list) found **3 of 1,094 label dates (0.27%)** carry a
+corrected bulletin: `2024-11-08`, `2024-11-09`, `2025-02-02`. **CLI does
+revise.** The Gate 0 recommendation (CLI over GHCN) is unaffected — revision
+was one of five compared axes, and GHCN still loses on the other four — but
+the false claim has been corrected everywhere it was written down, not left
+for a future session to inherit uncritically.
+
+**What actually happens when it does, confirmed by fetching and diffing every
+transmission (`src/wx/label/revisions.py`), not assumed:** in all 3 known
+cases, the `MAXIMUM` field — what `tmax_f` comes from — is unchanged between
+the original and corrected bulletin (the 2025-02-02 correction was to
+snowfall, not temperature). `KNYC_labels.parquet` carries the corrected
+value in every case, matching the latest transmission — the same "keep the
+later, corrected bulletin" convention stage 2 uses for re-transmitted NBM
+cycles, here forced by `/json/cli.py` having already resolved to one value
+per day before this project's code runs, rather than chosen by this
+project's own dedupe logic.
+
+**"Latest wins" is CLOSED, not an open assumption — confirmed by reading
+IEM's ingest source, not inferred from 3 cases matching by luck.** IEM's CLI
+product ingest (`pyIEM`'s `nws/products/cli.py::sql_data`, called on every
+ingested CLI product) only overwrites the stored row for a `(station, valid)`
+when the new transmission's product id sorts chronologically later; an
+out-of-order transmission is silently rejected. That is a monotonic guarantee
+by construction, and it generalizes to any number of successive corrections,
+not just the single-correction case seen here. Full citation and quoted
+source in
+[label_extraction.md](label_extraction.md#derived-table--the-convention-stated-explicitly).
+Also checked live, every run: `validate.report_revisions` now compares the
+actual built `tmax_f` against the latest archived transmission for every
+flagged date and would flag a mismatch loudly — a tripwire in case this
+guarantee ever stops holding, not dependent on anyone re-reading source to
+notice.
+
+**Raw layer:** the main raw cache never held the superseded transmission for
+these 3 dates (a completeness gap, not a rule-5 violation — nothing was ever
+edited in place, `/json/cli.py` simply never exposed the earlier version to
+begin with). That gap is now closed: `revisions.py` fetches every
+transmission of a flagged bulletin from IEM's separate AFOS text archive and
+caches all of them, immutably, under
+`data/raw/label/KNYC/cli/revisions/<local_day>.json`. It runs automatically
+on every `build_labels.py` call, only for flagged dates, idempotently.
+
+**Open thread, staying open — this one is NOT closed:** 3 cases in 1,094
+days does not establish a rate or prove temperature is never touched by a
+correction — it only describes the 3 cases actually observed. (The
+*resolution mechanism* is settled; whether a correction ever changes
+temperature specifically is not, and can't be from 3 samples.) If a future
+session widens the date range, adds a station, or simply rebuilds after more
+days accumulate, watch `scripts/build_labels.py`'s `REVISIONS` report for new
+`-CCA` dates and its tripwire line for each. Not chased further than that
+here; no general policy is needed until the label-unchanged pattern actually
+breaks.
+
+### The bias re-run — real ground truth, for the first time
+
+Stage 2's bias comparison was flagged provisional pending CLI. Re-run against
+1,094 real labels (56,591 forecast/label pairs):
+
+| | Was (stage 1 bins) | Now (CLI) |
+|---|---|---|
+| Pooled bias | −0.69 °F | **−0.42 °F** |
+| Pooled MAE | 3.45 °F | **3.35 °F** |
+| April bias | −1.93 °F | **−1.01 °F** |
+| June bias | +0.93 °F | **+1.44 °F** |
+
+The pooled bias moved less-negative exactly as stage 2's binning caveat
+predicted (binning can only lower an observed max, biasing the old comparison
+warm). The flat-bias/tripling-MAE lead-time structure held, sharper than
+before. The seasonal sign flip persisted — but its magnitude moved in
+*opposite* directions per month (April shrank, June grew), which the binning
+caveat alone does not explain. Not investigated further this session; worth a
+look whenever seasonal bias correction is actually designed. Full tables:
+[label_extraction.md](label_extraction.md#the-bias-re-run--against-real-ground-truth-for-the-first-time).
+
+### Stage 3 verified behaviors
+
+- **Idempotency** — a second run reports `fetched=0 refreshed=0 cached=3
+  failed=0`, zero network calls.
+- **No fabrication** — the 2 missing 2025 days are absent in output; the
+  build raises rather than silently deduping if a duplicate `local_day` ever
+  appears (none did, across the full table, confirming Gate 0's spot check).
+- **Config-driven** — `label.cli.station_id` is explicit config, never
+  derived from `station.id`, same convention as `forecast.nbm.station_id`.
+
+Full detail: [label_extraction.md](label_extraction.md).
+
 ## Open decisions — UNRESOLVED, for the modeling session
 
 These are **not** recommendations awaiting implementation. They are genuinely
@@ -263,6 +422,11 @@ real. Do not resolve them silently in passing.
   weighting, or neither) is part of this decision, not a given.
 - Evaluate this against the model actually chosen. Do not treat the uniformity
   fact alone as sufficient to land either way.
+- **Session 3 note, not a resolution:** labels now exist for 99.82% of days
+  regardless of how this lands — 2023 has a CLI label for all 365 days either
+  way. This is about **feature-side** coverage, so it doesn't answer (a); it
+  does mean the case for keeping 2023 no longer has to also justify label
+  availability, only feature quality.
 
 ### (b) Whether to backfill 2023-11 from NCEI ISD
 
@@ -291,13 +455,14 @@ real. Do not resolve them silently in passing.
 
 ## Scope boundary
 
-Sessions 1 and 2 were data extraction only, and stayed there. Not built,
+Sessions 1, 2 and 3 were data extraction only, and stayed there. Not built,
 deliberately: features, model, backtest, trading logic, live/real-time feed.
 
-Both archives are **training sources only**. The IEM 1-minute archive lags
-18–36h; the NBM archive is likewise historical. Neither can serve a real-time
-path, so do not wire one to them. A live path needs the current NBM bulletin
-feed, which is a different endpoint and is not built.
+All three archives are **training sources only**. The IEM 1-minute archive
+lags 18–36h; the NBM archive is likewise historical; the CLI archive is
+same-night but still a historical pull, not a live feed. None can serve a
+real-time path, so do not wire one to them. A live path needs the current NBM
+bulletin feed and a live CLI feed, both different endpoints, neither built.
 
 ## Rebuilding
 
@@ -309,6 +474,10 @@ python scripts/build_dataset.py --force      # re-download every month
 python scripts/build_forecasts.py            # stage 2: as-issued forecasts
 python scripts/build_forecasts.py --no-fetch # rebuild from cache, no network
 python scripts/build_forecasts.py --force    # re-download every month
+
+python scripts/build_labels.py               # stage 3: CLI daily-max labels
+python scripts/build_labels.py --no-fetch    # rebuild from cache, no network
+python scripts/build_labels.py --force       # re-download every year
 ```
 
 Uses the `machine_learning` conda env (pandas 3.0.2, requests, pyarrow, PyYAML,

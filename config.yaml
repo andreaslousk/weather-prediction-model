@@ -81,3 +81,28 @@ forecast:
     # Runs archived per day by this service since 2020-02-25.
     run_hours_utc: [1, 7, 13, 19]
   raw_dir: data/raw/forecast
+
+# --- Stage 3: labels (official NWS Daily Climate Report, CLI) ---------------
+# THE HARD LABEL RULE: the daily-high label is the official CLI daily max.
+# Nothing else -- never tmpf_max, never a forecast txn, never a running max,
+# not even temporarily. See CLAUDE.md rule 1 and docs/label_extraction.md.
+#
+# Gate 0 (docs/label_extraction.md) rejected GHCN-Daily TMAX for this station:
+# its source flag is W (WBAN/ASOS Summary of the Day via ISD), not the CLI/CF6
+# report, so it is a different computed series wearing the same variable name.
+label:
+  cli:
+    # The id IEM's CLI JSON service files this station under. Like
+    # forecast.nbm.station_id, this is an explicit per-station value, looked
+    # up and written down -- never derived from station.id. It happens to
+    # equal KNYC here; that is this station's id, not a rule.
+    station_id: KNYC
+    base_url: https://mesonet.agron.iastate.edu/json/cli.py
+    # The AFOS product id (PIL) this station's CLI bulletin is filed under, on
+    # IEM's separate NWS-text archive (distinct from the cli.py JSON above).
+    # Used only to archive a corrected bulletin's prior transmission when one
+    # is found -- see src/wx/label/revisions.py. Explicit per station, never
+    # derived: "CLI" + station.id[1:] happens to give CLINYC here, but that is
+    # this station's id, not a rule (same reasoning as station_id itself).
+    pil: CLINYC
+  raw_dir: data/raw/label
