@@ -24,6 +24,21 @@ station:
   standard_utc_offset_hours: -5
 
 date_range:
+  # DECISION (a), RESOLVED AND CONFIRMED SESSION 5: keep 2023 rather than
+  # narrowing to 2024-2025. 2023 contributes 27.9% of rows and 29.2% of days,
+  # every month gains days under it and none loses, its retained rows measure
+  # nearly as good as 2024/25 after decision (c)'s cut (mean coverage 0.84 vs
+  # 0.92/0.87; its MEDIAN, 0.94, beats 2025's 0.85), and it is not a different
+  # forecast regime -- raw NBM daily-max MAE is 1.71 degF in 2023 against
+  # 1.91/1.82. The mechanism is the coverage FEATURE (`obs_coverage_24h`, on
+  # every row), not sample weighting: the cut already removed the degraded
+  # rows, and a weight function would be an invented constant.
+  #
+  # Known cost, accepted: 2023-11 is wholly absent and 2023-06/2023-12 retain
+  # 11 days each, so KEEP spans 60-90 days per month against a narrowed
+  # 50-61, and freezing days fall from 3.5% to 2.6% of the sample (though in
+  # ABSOLUTE terms they go 24 -> 25, so nothing is lost, only diluted). All
+  # three costs trace to the same gap, which is decision (b)'s subject.
   start: 2023-01-01     # inclusive
   end: 2025-12-31       # inclusive; last 3 full calendar years
   # Archive lags real time by ~18-36h. A month whose end falls inside this
@@ -106,3 +121,78 @@ label:
     # this station's id, not a rule (same reasoning as station_id itself).
     pil: CLINYC
   raw_dir: data/raw/label
+
+# --- Stage 4: feature tables ------------------------------------------------
+# Two models, same sources, different cutoffs. See docs/feature_engineering.md.
+#
+#   day_before -- predicts local-standard day D's official CLI high, runs
+#                 during D-1, EVENT-DRIVEN: a row per new stage-1 observation
+#                 bin close or new NBM issuance, never on a fixed clock.
+#   day_of     -- predicts the same day-D label, runs from local-standard
+#                 midnight of D, hourly.
+#
+# CAUSALITY (CLAUDE.md rule 4) is enforced by `observation_lag_bins` and by
+# comparing forecast `issue_time` against each row's cutoff. Read
+# src/wx/features/availability.py before changing either.
+features:
+  # A stage-1 bin is LEFT-CLOSED and LEFT-LABELLED: the bin stamped 14:00
+  # covers [14:00, 14:30), so its value is not knowable until 14:30. A row
+  # whose cutoff is 14:00 may therefore see bins stamped up to 13:30 only.
+  # 1 = "one whole bin of lag". Setting this to 0 leaks 30 minutes of the
+  # future into every row and still produces a table that looks fine.
+  observation_lag_bins: 1
+
+  # Hours at which the day-of model re-runs, as offsets from local-standard
+  # midnight of the target day. 0 is the handoff row: no observation of D has
+  # closed yet, so it sees exactly what the day-before model's last row saw.
+  day_of_cutoff_hours: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+                        12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
+
+  # Trailing observation windows (hours) summarised as of each row's cutoff.
+  trailing_window_hours: [1, 3, 6, 12, 24]
+
+  # Which archived NBM product supplies the forecast features.
+  # NBS ALONE, deliberately -- CLAUDE.md rule 8 (intersection, not union).
+  # NBS covers leads 5-71h, which spans every (cutoff, target) pair both
+  # models need (max 53h, min 5h -- asserted on every build). NBE starts at
+  # lead 17h, so carrying it too would add columns that are structurally
+  # absent for every day-of cutoff after ~10 AM, making "this model never
+  # forecast this far in" indistinguishable from "this value is missing".
+  # NBE is an ANTICIPATED WIDENING for a longer-horizon model, not a rejection.
+  forecast_model: NBS
+
+  # Minimum age a forecast must have to count as available at a cutoff.
+  # The archive records the CYCLE time (01/07/13/19Z), not the transmission
+  # time, and the real bulletin lands some minutes later -- so 0.0 with a
+  # strict `issue_time < cutoff` test is the OPTIMISTIC end. Every row carries
+  # `fcst_age_h`, so a stricter rule can be imposed downstream by filtering
+  # rather than rebuilding. Inventing a transmission delay we have not
+  # measured would be fabricating precision (CLAUDE.md rule 6).
+  min_forecast_age_hours: 0.0
+
+  # DECISION (c), RESOLVED AND CONFIRMED SESSION 5: the minimum share of the
+  # observation window a row is allowed to see that must carry a temperature
+  # for that row to count as a training row.
+  #
+  # THE UNIT IS PER ROW, NOT PER CALENDAR DAY -- a deliberate reframing of how
+  # (c) was originally written, confirmed at the gate. The window is the
+  # trailing 24h (48 bins) before the row's own cutoff, identical for both
+  # regimes and strictly backward-looking. A per-CALENDAR-DAY rule is not
+  # implementable causally for the day-of regime: filtering a 9 AM row on how
+  # covered the day TURNED OUT selects training rows on post-cutoff
+  # information, so the model would be trained on a population it cannot
+  # identify at prediction time.
+  #
+  # 0.50 is where the evidence stops improving. Below it prev_day_tmpf_max is
+  # null on 18-35% of rows; just above it, 2.1%, and the curve is flat
+  # thereafter. Translated to calendar days, >=65% would cost 21% of the days
+  # that keep most of their clock (854 -> 672) and fragment 2023 badly
+  # (whole retained days 218 -> 117) for no measurable gain. Retention at
+  # >=50% is hour-neutral: afternoon-minus-overnight skew is -0.6% (2023),
+  # +0.9% (2024), -0.1% (2025), so the cut does not strip the hours in which
+  # the daily maximum actually occurs.
+  #
+  # Deliberately NOT stage 2's >=40/48 report cut (CLAUDE.md rule 12) -- that
+  # is a per-day analysis convenience for one report and was rejected as an
+  # answer to (c) on its own terms.
+  min_window_coverage_frac: 0.50

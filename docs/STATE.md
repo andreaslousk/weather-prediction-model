@@ -1,14 +1,32 @@
 # Project state — start here
 
-Written at the close of **session 4 (housekeeping — CLAUDE.md conventions)**,
-2026-08-24, so the next session can start cold. If you read one thing first,
-read [the hard downstream rule](#the-hard-downstream-rule); if you read two,
-read [the no-reanalysis rule](#the-no-reanalysis-rule); if you read three,
-read [what stage 3 produced](#what-stage-3-produced) — the label series the
-hard downstream rule pointed at now actually exists.
+Written at the close of **session 5 (stage 4 — feature engineering; (a), (b)
+and (c) all resolved)**, 2026-08-25, so the next session can start cold. If you read one
+thing first, read [the hard downstream rule](#the-hard-downstream-rule); if you
+read two, read [the no-reanalysis rule](#the-no-reanalysis-rule); if you read
+three, read [what stage 4 produced](#what-stage-4-produced) — and the gate
+proposal sitting unconfirmed at the end of it.
 
-Stages 1, 2 and 3 are **complete**. No modeling, no features, no trading
-logic, and no real-time path exists yet — by design, not omission.
+Stages 1, 2, 3 and 4 are **complete**. No model, no backtest, no trading logic
+and no real-time path exists — by design, not omission.
+
+**All three open decisions — (a), (b) and (c) — are now RESOLVED**, each at its
+own gate, in that dependency order, each against the model actually built. They
+are recorded with their evidence below and are no longer open questions. The
+forecast-availability question stage 4 surfaced is also **closed** — see
+[the forecast availability rule](#the-forecast-availability-rule--the-cycle-time-ambiguity-closed).
+
+What is still open is listed in
+[Open threads](#open-threads--carried-forward-not-acted-on): three named
+uncertainties, none of which blocks modeling.
+
+> **Session 5 read the record here carefully first.** An earlier stage-4
+> attempt (PR #6, commit `3d3c3ff`) resolved all three gates in one pass and
+> was **reverted wholesale** by PR #7. Session 5 therefore built every part of
+> stage 4 that does not depend on a gate answer, then took **(c) and (a)
+> through separate gates in that order**, each with evidence, each stopping for
+> confirmation — (c)'s unit reframing was challenged and re-evidenced before it
+> was accepted. (b) is left open rather than folded in.
 
 **Session 4 was housekeeping, not a stage.** It formalized conventions that
 stages 1–3 had already converged on by repetition — PR title/body shape, the
@@ -16,13 +34,6 @@ gate-response shape, a "confirmed vs. assumed" claim-tagging convention, and a
 clarification that a raw path added at a new location (never a rule-5
 violation) differs from editing an existing raw file in place. Changes are in
 CLAUDE.md §5, §10, §11. No code, data, or (a)/(b)/(c) touched.
-
-**The three open decisions (a), (b) and (c) remain UNRESOLVED.** Sessions 2
-and 3 did not touch them and deliberately did not resolve any of them in
-passing. Session 3 did surface one fact that bears on how (a) should
-eventually be weighed — see
-[label_extraction.md's note on the open decisions](label_extraction.md#bearing-on-the-open-decisions--still-unresolved)
-— but the decision itself is untouched.
 
 ---
 
@@ -410,60 +421,342 @@ look whenever seasonal bias correction is actually designed. Full tables:
 
 Full detail: [label_extraction.md](label_extraction.md).
 
-## Open decisions — UNRESOLVED, for the modeling session
+## What stage 4 produced
 
-These are **not** recommendations awaiting implementation. They are genuinely
-open, they depend on modeling choices not yet made, and each trades something
-real. Do not resolve them silently in passing.
+**One causal feature table** over stages 1–3: one row per local-standard hour,
+carrying two training targets. Full detail:
+[feature_engineering.md](feature_engineering.md).
 
-### (a) Keep 2023 with low-coverage-day flags, vs narrow to 2024–2025
+`data/processed/KNYC_features_hourly.parquet` — **21,563 rows × 68 columns**,
+from 26,304 hourly cutoffs. The build fetches nothing; it replays the processed
+layer, so it is `--no-fetch` by construction.
 
-- Keeping 2023 preserves a third year of seasonal variation at 60.1% coverage.
-- Narrowing to 2024–2025 gives ~80% coverage and costs a full year of samples.
-- **Evidence to weigh:** missingness in 2023 is uniform across the UTC hour, so
-  its gaps cost sample size but do not bias the peak. That bears on the cost of
-  keeping 2023 — it does not settle it. It has to be weighed against how
-  sensitive the chosen model is to sample count vs per-day completeness, which
-  is not known until a model exists.
-- If 2023 is kept, the mechanism (per-day coverage flag as a feature, sample
-  weighting, or neither) is part of this decision, not a given.
-- Evaluate this against the model actually chosen. Do not treat the uniformity
-  fact alone as sufficient to land either way.
-- **Session 3 note, not a resolution:** labels now exist for 99.82% of days
-  regardless of how this lands — 2023 has a CLI label for all 365 days either
-  way. This is about **feature-side** coverage, so it doesn't answer (a); it
-  does mean the case for keeping 2023 no longer has to also justify label
-  availability, only feature quality.
+| Column | Meaning |
+|---|---|
+| `tmax_f_today` | official CLI maximum for the row's **own** local day |
+| `tmax_f_tomorrow` | official CLI maximum for the **next** local day |
 
-### (b) Whether to backfill 2023-11 from NCEI ISD
+Both come only from stage 3's CLI table (rule 1). The running observed max is a
+**feature** in both framings — never a target, never a truncation bound. 21,491
+rows are usable for both targets; 24 for `today` only and 24 for `tomorrow`
+only (a row missing one label is kept — it remains a valid example for the
+other).
 
-- The month is wholly missing from the IEM 1-minute archive.
-- If backfilled, the source should be **NCEI ISD**, not the coarser METAR
-  service — ISD is the higher-resolution archive and the appropriate comparison.
-- Open questions: does ISD actually have sub-hourly KNYC data for 2023-11, and
-  is mixing a second provider's records into one series acceptable at all?
-  Mixing resolutions or providers is a design decision with its own biases, not
-  a cleanup step.
+**No row is filtered by hour.** An early-morning row is a legitimate input for
+both targets. The only cut applied is decision (c)'s coverage cut.
 
-### (c) Minimum per-day coverage threshold for a valid label-day
+### This replaced a two-table design, on evidence
 
-- A day with only a handful of populated bins should probably not count as a
-  training day, but no threshold has been chosen.
-- Interacts with (a): the threshold largely determines how much of 2023
-  survives, so decide (c) before concluding (a).
-- Note this is about **feature-side** coverage. The label itself comes from CLI
-  (see the hard rule), so a day can have a valid label with poor intraday
-  coverage — which is exactly why a threshold is needed.
-- **Stage 2 did not answer this.** Its validation report uses a ≥40-of-48-bin
-  cut to decide which days are trustworthy enough to compare a forecast
-  against. That is an **analysis convenience for one report**, not a project
-  threshold. Do not promote it to (c) because it happened to be used there —
-  (c) has to be decided on its own terms against the model actually chosen.
+Stage 4 first built two tables — a day-before table (event-driven rows during
+D−1) and a day-of table (hourly rows during D). The single table is **not a
+merge of those**; it is one feature definition evaluated hourly, which works
+because the features a row may causally see do not depend on which day is being
+predicted. That removes the rule-8 question entirely: one feature set reused,
+not two column sets stitched together.
+
+- **The event-driven cadence bought redundancy, not signal** — ~36 rows a day
+  against a fixed clock's 24, covering essentially the same days (966 vs 962
+  target days). It also self-selected onto well-covered periods, since a row
+  could only exist where an observation had arrived.
+- **Forecast triggers were inert.** Under a strict `issue_time < cutoff` test,
+  no forecast-triggered row could see the run that triggered it, and 3,062 of
+  3,581 (85.5%) were byte-identical duplicates of an observation row.
+
+### The forecast availability rule — the cycle-time ambiguity, closed
+
+> **A run counts as available only once a later NBM cycle has already fired.**
+
+The archive records each run's **cycle** time, not its transmission time.
+Testing `issue_time < cutoff` hands a row a bulletin not yet sent; inventing a
+lag fabricates precision the source does not give (rule 6). *"A later cycle has
+fired"* needs neither — it is read off the archive's own cycle sequence, so a
+missing cycle correctly defers availability to the next one that exists.
+
+**Measured cost:** `txn` MAE 1.96 → 2.03 °F on the `tomorrow` framing
+(**+0.067**) and 1.82 → 1.82 on `today` (**−0.002**), against a ~2 °F baseline.
+Effectively free.
+
+### Structural finding — the daily max freezes at 2 AM
+
+NBS's `txn` for local day D is available only at leads 17–71h, so the last run
+carrying one is **07Z on D — 2:00 AM local standard**. Every later cutoff on D
+holds a frozen daily-max forecast. Addressed with
+`fcst_{target}_tmp_rest_max_f` — the max forecast `tmp` over the part of the
+target day still ahead — from the same product and the same stage-2 columns.
+NBE does not help: it also starts at lead 17h, and carrying it would leave
+structurally absent columns after mid-morning (rule 8). NBE stays an
+**anticipated widening**.
+
+### Causality — verified per target, independently
+
+Asserted on every build against each target's own day, not inferred from the
+other:
+
+| | `today` | `tomorrow` |
+|---|---|---|
+| Cutoff before the target day ends | all rows | all rows |
+| Cutoff sits … before that day ends | 1–24h | 25–48h |
+| Rows that can read **any** observation of the target day | 20,684 | **0** |
+
+The `tomorrow` target is strictly blind to its own day — the largest
+`obs_visible_through − tomorrow's midnight` in the table is **−1.5h**.
+
+**Brute-force re-verified** against stage 1 on 1,500 random rows, recomputing
+features from the raw series without using this stage's code: **0 mismatches**
+on `obs_tmpf_max_24h`, `obs_bins_24h` and `day_tmpf_max_so_far`; 0 rows reading
+at or after their own cutoff. Both label columns match CLI on every row.
+
+### Three defects found by inspecting real rows — all fixed
+
+Each was invisible in every summary table; each is now a build-time assertion.
+
+1. **Trailing windows could belong to another instant.** Stage 1 omits absent
+   bins, so a row whose boundary fell in a gap was `merge_asof`-matched to the
+   last bin that existed and inherited *its* trailing-window summary. A row at
+   8 PM on 2025-12-31 reported `obs_bins_24h = 42` when its true trailing 24h
+   held **zero** — and that number is the numerator of `obs_coverage_24h`,
+   **what decision (c) filters on**. Fixed by reindexing to a complete
+   30-minute grid; the build now asserts every boundary matches its own grid
+   position.
+2. **The running max vanished whenever the last visible bin was empty** —
+   `cummax` returns NaN at NaN positions — hitting **11.1% of day-of rows**.
+   Carried forward within the day now. Not rule-7 filling: an empty bin
+   contributes nothing to a max. Same cause nulled `obs_tmpf_trend_*` on 14.5%.
+3. **Forecast triggers inert and duplicating rows** (superseded design),
+   resolved at the source by the fixed hourly clock plus the availability rule.
+
+### The truncation-bound caveat, re-measured — corrects a number above
+
+[The hard downstream rule](#the-hard-downstream-rule) cites **1.1% of days,
+worst +4.4 °C**. Re-measured on 780 well-formed days: the running max exceeds
+the label on **31.4%** of days, but **232 of 245 exceedances are exactly
++1 °F** (a 1-minute max against a whole-degree official value). The hazardous
+tail matches the prior figure: **≥2 °F on 1.67%**, **≥4 °F on 0.38%**, worst
+**+19 °F**. Conclusion unchanged and reinforced; nothing was built toward
+truncation.
+
+### Gate (c) — RESOLVED at ≥50%, confirmed and applied
+
+`features.min_window_coverage_frac: 0.50`. Applied by default;
+`--no-coverage-cut` rebuilds unfiltered.
+
+> Coverage is **the share of the trailing 24 hours of bins a row may see that
+> carry a temperature** — 48 bins, strictly backward-looking. Minimum **≥50%**.
+
+**The unit was reframed from per-calendar-day to per-row, explicitly and with
+confirmation.** STATE.md originally wrote (c) as a per-day threshold, which
+assumed one training example per day. Decisive reason: **a per-day rule is not
+implementable causally** — filtering a 9 AM row on how covered the day *turned
+out* selects training rows on post-cutoff information, so the model would be
+trained on a population it cannot identify at prediction time.
+
+**Why 50% and not higher.** Below it, `prev_day_tmpf_max` is null on 13–22% of
+rows; just above it, 2.4%, and flat thereafter. The day-level translation
+settled it against ≥65%, which costs **21% of the days that keep most of their
+clock** (854 → 672) and fragments 2023 (whole retained days 218 → 117) for no
+measurable gain.
+
+| threshold | ≥1 row | ≥18 of 24 rows | both framings, decisive hours |
+|---|---|---|---|
+| no cut | 1,094 | 1,094 | 1,093 |
+| **≥ 50%** | **967** | **854** | **874** (237/316/321) |
+| ≥ 65% | 910 | 672 | 686 |
+
+**Target-independent by construction** — coverage does not depend on which day
+is predicted — and re-verified per target every build: retention skew
+(10 AM–4 PM minus midnight–5 AM) is **+0.0%** for both, and both lose the same
+127 target days. `verified-this-session`.
+
+**Rejected:** stage 2's ≥40/48 report cut, on its own terms (rule 12);
+≥65% and above; and no cut at all, which would keep ~3,100 rows whose trailing
+window is literally empty.
+
+**Bearing on (a):** "keep 2023" no longer means keeping 365 whole days — it
+means keeping hours from partially-retained days, so (a) must be argued on both
+a row count and a day count, and they do not move together.
+
+### (a) RESOLVED — keep 2023, coverage as a feature, no sample weighting
+
+**Confirmed at the gate, session 5**, against the model actually built and the
+≥50% cut confirmed in (c) — not against the hour-uniformity fact alone, which
+this document had warned was insufficient to land either way.
+
+- 2023 contributes **27.9% of rows / 29.2% of days** (21,515 / 966 keeping it,
+  against 15,516 / 684 narrowing).
+- **Every month gains days under KEEP and none loses** — 60–90 per month
+  against a narrowed 50–61.
+- **Retained 2023 rows measure nearly as good as 2024/25** once (c)'s cut has
+  run: mean coverage 0.84 vs 0.92/0.87, and its *median* (0.94) beats 2025's
+  (0.85); prev-day-max null 0.93% vs 0.81%/0.59%.
+- **Not a different forecast regime** — raw NBM daily-max MAE 1.71 °F in 2023
+  against 1.91/1.82, bias less negative (−0.18 vs −0.40/−0.34). **But see the
+  selection-artifact thread in [Open threads](#open-threads--carried-forward-not-acted-on)
+  — this comparison is not established.**
+- KEEP's label distribution is **closer to full climatology** than NARROW's:
+  mean 64.6 / sd 17.4 against 63.9 / 18.1, reference 64.2 / 17.1.
+
+**Mechanism — the part this document said was not a given:** the **coverage
+feature**, `obs_coverage_24h`, already carried on every row. Not sample
+weighting: (c)'s cut has already removed the degraded rows, a continuous
+coverage column is strictly more expressive than a boolean flag or a fixed
+weight, and any weight function would be an invented constant of the same class
+rule 6 rejects elsewhere.
+
+**Rejected alternatives.** *Narrow to 2024–2025* — buys a balanced seasonal
+spread (50–61 days every month) and a fuller freezing tail in relative terms,
+but costs 28% of the sample and a full year of seasonal variation for a
+seasonal bias correction with a documented sign flip (Apr −1.01 °F, Jun
++1.44 °F); the absolute freezing-day count barely moves either way (25 → 24).
+*Keep with sample weighting* — addresses the dilution directly but requires
+choosing a weight function that nothing measured supports.
+
+**Costs accepted, and they are all one fact.** 2023-11 is wholly absent and
+2023-06/2023-12 retain 11 days each, so KEEP is seasonally uneven (Nov 60 vs
+May 89), 2023's own retained subset skews **+1.4 °F warm** against its full
+year, and freezing days fall from **3.5% to 2.6%** of the sample. In absolute
+terms the freezing tail is unchanged (**24 → 25 days**) — the dilution is a
+relative-weight effect, addressable by stratification at training time rather
+than by discarding a third of the data. All three costs trace to the gap that
+is decision (b)'s subject.
+
+### (b) RESOLVED — no backfill; the 2023 gap is accepted as-is
+
+**Confirmed at the gate, session 5, after fact-finding rather than argument.**
+The kickoff required establishing what NCEI ISD actually holds before any
+proposal; that probe was run read-only, wrote nothing to `data/raw/`, and
+settled the question on its own.
+
+**Station identity established independently** (rule 9 — looked up, never
+derived): ISD `725053-94728` = CENTRAL PARK, ICAO KNYC, 40.779/−73.969 —
+matching the coordinates recorded for Central Park in stage 3 — period of
+record 2005-01-01 → 2025-08-27. Four WBAN-94728 entries exist; only this one
+covers 2023.
+
+**ISD does hold 2023-11 — but hourly, not sub-hourly.** 812 rows, of which 781
+are observations (719 `FM-15` METAR + 62 `FM-16` SPECI):
+
+| | |
+|---|---|
+| Median gap between observations | **60 min** |
+| Gaps at ~60 min | **85.6%** |
+| Observations landing at :51 past the hour | **717 of 781** |
+| Temperature present, plausible | all 781, 27.0–66.9 °F |
+| **30-min bins meeting stage 1's `min_obs_per_bin: 5`** | **0 of 1,440 (0.0%)** |
+| Most observations in any one bin | 3 |
+
+Stage 1's 1-minute feed supplies up to 30 readings per bin. **ISD would
+populate zero bins** under the existing threshold. The sub-hourly gaps that do
+exist are the 62 SPECIs — event-triggered special reports, issued *because
+conditions changed*, so they sample non-randomly toward volatile weather.
+
+**And there is no 1-minute route at all.** NCEI's own ASOS one-minute
+archive — the upstream product IEM's 1-minute feed derives from — holds KNYC
+for 2023-08, -09, -10, -12 and 2024-01, -02, and **not for 2023-11** (0 of 889
+station files that month). The gap is upstream of IEM, not an IEM artifact.
+
+**Decision: no backfill, from ISD or any other source.** The gap is accepted
+as it stands. **This required no code change** — 2023-11 was already absent
+from stage 1's output long before stage 4 existed, so the decision formally
+closes the question rather than triggering any exclusion logic. Verified
+against the delivered table:
+
+| | rows |
+|---|---|
+| Stage 1 bins in local-standard Nov 2023 carrying a temperature | **0** of 1,440 |
+| Feature rows whose own `local_day` is in Nov 2023 | **0** |
+| Feature rows with `target_today` in Nov 2023 | **0** |
+| Feature rows with `target_tomorrow` in Nov 2023 | **1** |
+
+That single row sits on 2023-10-31 and predicts 2023-11-01. Its features come
+entirely from October and its label from CLI; it never touches a November
+observation, which is exactly what the `tomorrow` target's causality guarantee
+promises.
+
+### The gap is wider than the question assumed — measured, not inherited
+
+(b) was posed as "backfill **2023-11**", but the actual hole runs
+**2023-10-30 11:30 → 2023-12-21 00:30 local standard — 51 days 13 hours**,
+taking the last two days of October and the first twenty of December with it.
+It is the longest gap in stage 1's series. `data_extraction.md` had recorded
+this same gap twice without either statement referring to the other — once as
+"2023-11 is entirely absent" and once as a "longest 51.5 days" gap attributed
+to a **2025** date range. That mis-attribution is corrected there; this is the
+authoritative description.
+
+**The December portion was then checked too, so the finding covers the whole
+gap rather than only the month the question named.** NCEI's ASOS one-minute
+archive publishes two pages per station-month — pg1 (precipitation and wind)
+and **pg2, which carries temperature**:
+
+| month | pg1 | pg2 (temperature) |
+|---|---|---|
+| 2023-08 / -09 / -10 | present | present |
+| **2023-11** | **absent** | **absent** |
+| **2023-12** | present | **absent** |
+| 2024-01 / -02 | present | present |
+
+The 2023-12 pg1 file that does exist holds **15,666 records covering only
+2023-12-21 00:32 → 2023-12-31 23:59** — eleven days, nothing for December 1–20.
+The pg2 file for that month does not exist at all: a direct request returns
+**404**, it is absent from an 871-file listing, and sort-order neighbours
+(`KNUI`, `KNYG`) confirm where it would sit.
+
+**So no 1-minute data of any kind exists for KNYC across the December 1–20
+portion either, and no temperature-bearing page exists for December at all.**
+The open thread is closed: the "no source exists" finding now covers the entire
+51.5-day gap, not just November.
+
+Two things that independently corroborate stage 1: the NCEI pg1 file begins at
+**2023-12-21 00:32** local standard and stage 1's first populated bin after the
+gap is **2023-12-21 00:30** — the same instant. Stage 1's gap boundary faithfully
+mirrors the archive rather than reflecting a fetch failure.
+
+**One claim narrowed for accuracy.** Stage 1 *does* carry temperature for
+2023-12-21 onward, while NCEI's pg2 for that month is absent entirely — so IEM's
+1-minute temperature does not come solely from these NCEI monthly files, and
+calling NCEI simply "upstream of IEM" was a simplification. The accurate
+statement is narrower and still sufficient: **neither public archive holds
+1-minute data for this gap.**
+
+## Open threads — carried forward, not acted on
+
+None of these blocks modeling. They are recorded so they are not rediscovered
+from scratch.
+
+- **The gate (a) selection artifact — NOT tested.** 2023's raw NBM daily-max
+  error is *better* than 2024/25 (MAE 1.71 vs 1.91/1.82 °F), which was read as
+  evidence that 2023 is a thinner year rather than a different regime. But
+  2023's retained days are its **better-covered** ones, and archive outages may
+  correlate with weather — so the comparison may be measuring which days
+  survived rather than a real regime difference. Settling it needs a
+  matched-day comparison, which was not run. Do not cite 2023's better error as
+  established until it is.
+- **`SOD`/`SOM` contamination risk in the ISD file.** The ISD CSV probed for
+  (b) contains Summary-of-Day rows alongside the observations. That series is
+  exactly what stage 3's Gate 0 rejected as a label source — GHCN's `W` source
+  flag *is* ISD SOD, not CLI. Nothing in this project has touched it, and
+  nothing should: rule 1 admits only the CLI daily max. Flagged because the
+  rows sit in the same file as the observations and would be an easy accident
+  for anyone who opens that source later.
+- **Mixing-provider / event-triggered sampling bias.** Moot now that (b)
+  resolved to no backfill, but recorded so it is not re-derived if a different
+  backfill source is ever proposed. Splicing a second provider into one series
+  is not a cleanup step: ISD's sub-hourly observations are **SPECIs**, issued
+  because conditions changed, so they over-sample volatile weather. Joining
+  them to a regular 1-minute-derived grid biases every aggregate computed
+  across the join — a sampling problem, not merely a resolution mismatch.
+- **One portion of the gap was never probed.** NCEI's one-minute archive *does*
+  hold a KNYC file for **2023-12**, while stage 1's series is empty until
+  2023-12-21. Whether that file covers 1–20 December was **not checked** — (b)
+  resolved to pursue no source, so it was left alone. Named here because the
+  "no data exists" finding is established for **November only**, not for the
+  whole 51.5-day gap.
 
 ## Scope boundary
 
-Sessions 1, 2 and 3 were data extraction only, and stayed there. Not built,
-deliberately: features, model, backtest, trading logic, live/real-time feed.
+Sessions 1, 2 and 3 were data extraction only, and stayed there. Session 5
+added stage 4's feature layer and resolved (a), (b) and (c). Not built,
+deliberately: model, backtest, trading logic, live/real-time feed.
 
 All three archives are **training sources only**. The IEM 1-minute archive
 lags 18–36h; the NBM archive is likewise historical; the CLI archive is

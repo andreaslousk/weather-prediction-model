@@ -49,6 +49,7 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 from wx.config import load_config  # noqa: E402
 from wx.dayboundary import local_standard_index  # noqa: E402
 from wx.forecast.config import load_forecast_config  # noqa: E402
+from wx.features.config import load_features_config  # noqa: E402
 from wx.label.config import load_label_config  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "inspect_out"
@@ -215,6 +216,14 @@ def _observed_daily_max(cfg, min_bins: int = 40) -> pd.DataFrame | None:
         .agg(observed_max=("t", "max"), n_bins=("t", "size"))
     )
     return daily[daily.n_bins >= min_bins]
+
+
+def _features(cfg) -> pd.DataFrame | None:
+    """The stage 4 feature table. Read only, processed layer, same as the rest."""
+    path = cfg.processed_dir / f"{cfg.station.id}_features_hourly.parquet"
+    if not path.exists():
+        return None
+    return pd.read_parquet(path)
 
 
 # --------------------------------------------------------------------------
@@ -547,6 +556,125 @@ def label_bias_lead(cfg, style: Style, **_):
            f"pooled bias {pooled_bias:+.2f} °F (was {PRIOR_POOLED_BIAS:+.2f}), "
            f"pooled MAE {pooled_mae:.2f} °F (was {PRIOR_POOLED_MAE:.2f}) · comparison only",
            style)
+    fig.tight_layout()
+    return fig
+
+
+# --------------------------------------------------------------------------
+# Stage 4 -- the feature tables. CLAUDE.md rule 10: each stage adds views for
+# what it produced, or this tool drifts away from the stages it inspects.
+# --------------------------------------------------------------------------
+@view("feature_coverage", "stage 4: observation coverage per row — the basis of decision (c)")
+def feature_coverage(cfg, style: Style):
+    frame = _features(cfg)
+    if frame is None:
+        return None
+    fcfg = load_features_config()
+    fig, axes = _figure(style, 1, 2, figsize=(13, 5))
+
+    ax = axes[0]
+    ax.hist(frame["obs_coverage_24h"], bins=25, color=style.series_1, alpha=0.85)
+    ax.set_xlabel("share of the trailing 24h of bins the row may see that carry a temperature")
+    ax.set_ylabel("rows")
+    _title(ax, "What each hourly row gets to see",
+           f"{len(frame):,} rows, post-cut at >= {fcfg.min_window_coverage_frac:.0%}", style)
+
+    ax = axes[1]
+    for target, colour in (("today", style.series_1), ("tomorrow", style.series_2)):
+        sub = frame[frame[f"tmax_f_{target}"].notna()]
+        by_hour = sub.groupby("hour_lst").size()
+        ax.plot(by_hour.index, by_hour.values, color=colour, linewidth=2.2,
+                marker="o", markersize=3.5, label=f"target: {target}")
+    ax.set_xlabel("cutoff hour, local standard time")
+    ax.set_ylabel("labelled rows retained")
+    ax.set_xticks(range(0, 24, 3))
+    ax.set_ylim(bottom=0)
+    _legend(ax, style, loc="lower right")
+    _title(ax, "The cut keeps every hour, for both targets",
+           "flat means it is not stripping the hours the daily maximum occurs in", style)
+    fig.tight_layout()
+    return fig
+
+
+@view("feature_freshness", "stage 4: forecast age through the day, both targets")
+def feature_freshness(cfg, style: Style):
+    frame = _features(cfg)
+    if frame is None:
+        return None
+    fig, (ax, ax2) = _figure(style, 1, 2, figsize=(14, 5))
+    for target, colour in (("today", style.series_1), ("tomorrow", style.series_2)):
+        by_hour = frame.groupby("hour_lst")[f"fcst_{target}_age_h"].median()
+        ax.plot(by_hour.index, by_hour.values, color=colour, linewidth=2.2,
+                marker="o", markersize=3.5, label=f"daily max for {target}")
+        have = frame.groupby("hour_lst")[f"fcst_{target}_tmp_rest_max_f"].apply(
+            lambda s: s.notna().mean())
+        ax2.plot(have.index, have.values, color=colour, linewidth=2.2,
+                 marker="o", markersize=3.5, label=f"{target}")
+    ax.set_xlabel("cutoff hour, local standard time")
+    ax.set_ylabel("median age of the run in hand (h)")
+    ax.set_xticks(range(0, 24, 3))
+    _legend(ax, style, loc="upper left")
+    _title(ax, "How stale the forecast in hand is",
+           "previous-completed-cycle policy: a run counts only once a later cycle has fired",
+           style)
+    ax2.set_xlabel("cutoff hour, local standard time")
+    ax2.set_ylabel("share of rows with a rest-of-day forecast")
+    ax2.set_ylim(0, 1.05)
+    ax2.set_xticks(range(0, 24, 3))
+    _legend(ax2, style, loc="lower left")
+    _title(ax2, "…and when there is still day left to forecast",
+           "absent by construction once no forecast hour of that day is still ahead", style)
+    fig.tight_layout()
+    return fig
+
+
+@view("feature_information", "stage 4: what each target still has to predict, hour by hour")
+def feature_information(cfg, style: Style):
+    frame = _features(cfg)
+    if frame is None:
+        return None
+    fig, (ax, ax2) = _figure(style, 1, 2, figsize=(13.5, 5))
+
+    # LEFT -- only meaningful for `today`. The running max is of the row's OWN
+    # day, so "how much of the high is still to come" is a question that only
+    # exists for the target that day IS. Plotting `tomorrow` here too would
+    # look almost identical and mean nothing: consecutive days have similar
+    # highs, so the curves track for a reason that has nothing to do with the
+    # model's information.
+    d = frame.dropna(subset=["day_tmpf_max_so_far", "tmax_f_today"]).copy()
+    d["gap"] = d["tmax_f_today"] - d["day_tmpf_max_so_far"]
+    by_hour = d.groupby("hour_lst")["gap"].agg(
+        median="median", p75=lambda s: s.quantile(0.75), p95=lambda s: s.quantile(0.95))
+    ax.fill_between(by_hour.index, 0, by_hour["p95"], color=style.seq[1], alpha=0.55,
+                    label="95th percentile")
+    ax.fill_between(by_hour.index, 0, by_hour["p75"], color=style.seq[3], alpha=0.75,
+                    label="75th percentile")
+    ax.plot(by_hour.index, by_hour["median"], color=style.ink, linewidth=2.2, label="median")
+    ax.axhline(0, color=style.axis, linewidth=1.0)
+    ax.set_xlabel("cutoff hour, local standard time")
+    ax.set_ylabel("°F of today's official high still to come")
+    ax.set_xticks(range(0, 24, 3))
+    _legend(ax, style, loc="upper right")
+    _title(ax, "Target `today`: the gap closes by early afternoon",
+           "CLI label minus the running observed max — label is CLI, running max is a feature",
+           style)
+
+    # RIGHT -- a difficulty measure that IS comparable across both targets:
+    # how wrong the raw NBM daily max in hand is. Comparison only; nothing here
+    # corrects either series.
+    for target, colour in (("today", style.series_1), ("tomorrow", style.series_2)):
+        sub = frame.dropna(subset=[f"fcst_{target}_txn_f", f"tmax_f_{target}"])
+        err = (sub[f"fcst_{target}_txn_f"] - sub[f"tmax_f_{target}"]).abs()
+        by_hour = err.groupby(sub["hour_lst"]).mean()
+        ax2.plot(by_hour.index, by_hour.values, color=colour, linewidth=2.4,
+                 marker="o", markersize=3.5, label=f"target: {target}")
+    ax2.set_xlabel("cutoff hour, local standard time")
+    ax2.set_ylabel("MAE of the NBM daily max in hand (°F)")
+    ax2.set_xticks(range(0, 24, 3))
+    ax2.set_ylim(bottom=0)
+    _legend(ax2, style, loc="lower right")
+    _title(ax2, "…and `tomorrow` is the harder problem all day",
+           "raw forecast error, comparison only — neither series is corrected", style)
     fig.tight_layout()
     return fig
 
