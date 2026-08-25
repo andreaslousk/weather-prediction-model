@@ -367,9 +367,7 @@ files under `data/raw/` in place.
 - **The 40-bin comparison cut is duplicated on purpose.** It appears in both
   `forecast/validate.py` and `scripts/inspect_views.py` rather than being
   shared from one module. A single importable constant would read as *the
-  project's* per-day coverage threshold — which was open decision (c), resolved
-  in session 5 at >= 50% of each model's own causal window (NOT this >=40/48
-  cut, which was rejected explicitly), and
+  project's* per-day coverage threshold — which is open decision (c), and
   undecided. Two local analysis constants that happen to agree are the honest
   representation. If (c) is ever settled, that is when it earns one home.
 - **Chunked and throttled.** Monthly chunks snapped to calendar boundaries, one
