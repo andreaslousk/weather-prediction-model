@@ -53,27 +53,31 @@ def summarise_grid(observed: pd.DataFrame, cfg: Config, fcfg: FeaturesConfig) ->
         out[f"obs_tmpf_mean_{hours}h"] = (
             grid["tmpf_mean"].rolling(window, closed="right", min_periods=1).mean()
         )
-        # Departure of the current bin from its own trailing mean, NOT a
-        # point-to-point difference against the bin one window back. A point
-        # difference needs one specific past bin to exist, so on this archive
-        # its null rate tracks the SHAPE of a gap rather than how much data is
-        # missing -- measured at 60% null in the 65-75%-coverage band against
-        # 24% in the better-covered 75-90% band. The rolling mean degrades
-        # smoothly instead. Both terms are at or before this bin, so it still
-        # never reaches forward, and it is null rather than filled when the
-        # window holds nothing.
-        out[f"obs_tmpf_trend_{hours}h"] = (
-            grid["tmpf_mean"] - out[f"obs_tmpf_mean_{hours}h"]
-        )
+        # NOTE: the matching `obs_tmpf_trend_{hours}h` is NOT computed here.
+        # It is the last KNOWN reading minus this mean, and the last known
+        # reading is only resolved once a cutoff is matched to a bin -- see
+        # `attach`. Computing it on the grid instead would null it out on
+        # every row whose matched bin happens to be an empty one.
 
     populated = grid["tmpf_max"].notna()
     out["obs_bins_24h"] = (
         populated.rolling(f"{COVERAGE_WINDOW_HOURS}h", closed="right").sum()
     )
     # Running picture of the bin's OWN local-standard day, from its midnight.
+    #
+    # The `ffill` is NOT filling a missing observation (CLAUDE.md rule 7). A
+    # running max is "the highest value seen today so far", and an empty bin
+    # contributes nothing to it -- the max is unchanged, not unknown. But
+    # `cummax` returns NaN at every position whose own value is NaN, so
+    # without this the running max vanishes whenever the last bin before a
+    # cutoff happens to be an empty one, while `day_bins_so_far` still
+    # correctly reports the bins already seen. Measured before the fix: the
+    # running max was null despite bins having been seen on 11.1% of day-of
+    # rows -- the single most important feature for that regime. The ffill is
+    # bounded within the day by the groupby, so nothing crosses midnight.
     by_day = grid.groupby(bin_local_day)
-    out["day_tmpf_max_so_far"] = by_day["tmpf_max"].cummax()
-    out["day_tmpf_min_so_far"] = by_day["tmpf_max"].cummin()
+    out["day_tmpf_max_so_far"] = by_day["tmpf_max"].cummax().groupby(bin_local_day).ffill()
+    out["day_tmpf_min_so_far"] = by_day["tmpf_max"].cummin().groupby(bin_local_day).ffill()
     out["day_bins_so_far"] = by_day["tmpf_max"].transform(lambda s: s.notna().cumsum())
     return out
 
@@ -130,6 +134,21 @@ def attach(cutoffs: pd.DataFrame, observed: pd.DataFrame, grid: pd.DataFrame,
     prev_day = rows["run_local_day"] - pd.Timedelta(days=1)
     rows["prev_day_tmpf_max"] = prev_day.map(completed["prev_day_tmpf_max"])
     rows["prev_day_bins"] = prev_day.map(completed["prev_day_bins"]).astype("Float64")
+
+    # Departure of the LAST KNOWN reading from each trailing mean. Deliberately
+    # not a point-to-point difference against the bin one window back: that
+    # needs one specific past bin to exist, so its null rate tracked the SHAPE
+    # of a gap rather than how much data was missing (measured at 60% null in
+    # the 65-75% coverage band against 24% in the better-covered 75-90% band).
+    # Deliberately not the matched bin's own value either, which is null
+    # whenever the cutoff lands just after a gap -- that nulled the trend on
+    # 14.5% of day-of rows despite a known reading being in hand. Both terms
+    # are at or before the row's boundary, so it still never reaches forward,
+    # and `obs_age_h` records how stale the reading is.
+    for hours in fcfg.trailing_window_hours:
+        rows[f"obs_tmpf_trend_{hours}h"] = (
+            rows["obs_tmpf_f"] - rows[f"obs_tmpf_mean_{hours}h"]
+        )
 
     bins_per_window = int(COVERAGE_WINDOW_HOURS * 3600 / bin_width.total_seconds())
     rows["obs_bins_24h"] = rows["obs_bins_24h"].fillna(0).astype(int)

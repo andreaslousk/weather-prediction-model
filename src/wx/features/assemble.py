@@ -12,8 +12,10 @@ official label. A row missing any of those is dropped rather than emitted with
 structural nulls that a later reader cannot distinguish from real missingness.
 The counts are reported on every build.
 
-NO COVERAGE CUT IS APPLIED HERE. Open decision (c) is unresolved, so every row
-is emitted with `obs_coverage_24h` measured and nothing is filtered on it.
+The build assembles every row with `obs_coverage_24h` measured; decision (c)'s
+confirmed cut is a separate step (`apply_coverage_cut`) applied afterwards by
+the build script, so the measurement and the filtering never get entangled and
+`--no-coverage-cut` can audit exactly what the cut removes.
 """
 
 from __future__ import annotations
@@ -44,6 +46,33 @@ def _attach_label(rows: pd.DataFrame, labels: pd.DataFrame) -> pd.DataFrame:
     return rows
 
 
+def _collapse_coincident(rows: pd.DataFrame, extra_keys: list[str]) -> tuple[pd.DataFrame, int]:
+    """Collapse rows that are the same observation wearing two trigger labels.
+
+    The day-before regime fires on two event kinds, and they can land on the
+    same instant -- an NBM cycle time is a whole hour and stage 1's bins close
+    on the hour and half hour, so a run issuance almost always coincides with a
+    bin close. When it does, both events produce a row with an IDENTICAL
+    feature vector, and leaving both in double-weights that instant in training.
+
+    They are merged rather than one being dropped, so `trigger` still records
+    that both events fired. Only rows identical on every column except
+    `trigger` are touched: anything that actually differs stays as two rows.
+    """
+    signature = [c for c in rows.columns if c != "trigger"]
+    duplicated = rows.duplicated(subset=signature, keep=False)
+    if not duplicated.any():
+        return rows, 0
+
+    merged = rows[duplicated].copy()
+    labels = (merged.groupby(["target_local_day", "cutoff"], sort=False)["trigger"]
+              .transform(lambda s: "+".join(sorted(set(s)))))
+    merged["trigger"] = labels
+    merged = merged.drop_duplicates(subset=signature, keep="first")
+    out = pd.concat([rows[~duplicated], merged], ignore_index=True)
+    return out, int(duplicated.sum() - len(merged))
+
+
 def _finalise(rows: pd.DataFrame, cfg: Config, fcfg: FeaturesConfig,
               extra_keys: list[str]) -> tuple[pd.DataFrame, dict]:
     before = len(rows)
@@ -52,11 +81,13 @@ def _finalise(rows: pd.DataFrame, cfg: Config, fcfg: FeaturesConfig,
     has_observation = rows["obs_bin"].notna()
     kept = rows[has_forecast & has_label & has_observation].copy()
 
+    kept, collapsed = _collapse_coincident(kept, extra_keys)
     dropped = {
         "rows_built": before,
         "no_forecast": int((~has_forecast).sum()),
         "no_label": int((~has_label).sum()),
         "no_observation": int((~has_observation).sum()),
+        "collapsed_duplicate_instants": collapsed,
         "rows_kept": len(kept),
     }
 
@@ -95,11 +126,12 @@ def build_day_of(observed_series: pd.DataFrame, forecasts: pd.DataFrame,
 
 
 def apply_coverage_cut(rows: pd.DataFrame, fcfg: FeaturesConfig) -> pd.DataFrame:
-    """Filter to training rows. RAISES while open decision (c) is unresolved.
+    """Filter to training rows per decision (c). Confirmed at >= 50%, session 5.
 
-    Kept separate from the build on purpose: the tables are complete and
-    measured without it, so resolving (c) later is a filter over an existing
-    table, not a rebuild.
+    Kept separate from assembly on purpose: the coverage a row has and the
+    question of whether that is enough are different facts, and keeping the
+    second out of the first is what lets `--no-coverage-cut` show precisely
+    what the cut removed.
     """
     threshold = fcfg.require_coverage_cut()
     return rows[rows["obs_coverage_24h"] >= threshold].copy()

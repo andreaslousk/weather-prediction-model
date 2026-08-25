@@ -12,9 +12,12 @@ THE HARD LABEL RULE: the target is the official CLI daily max from
 KNYC_labels.parquet. Nothing else -- never tmpf_max, never a forecast txn,
 never a running max (CLAUDE.md rule 1).
 
-OPEN DECISION (c) IS UNRESOLVED, so no per-day coverage cut is applied. Every
-row is emitted with its coverage measured; the candidate-threshold table this
-prints is evidence for that gate, not a decision taken in passing.
+DECISION (c) IS RESOLVED (session 5, confirmed at the gate): a row counts as a
+training row when at least `features.min_window_coverage_frac` of the trailing
+24h of bins it may see carries a temperature. The cut is APPLIED by default and
+its cost is printed. `--no-coverage-cut` writes the unfiltered tables instead,
+for auditing what the cut removed -- this stage fetches nothing, so rebuilding
+either way costs under a second.
 """
 
 from __future__ import annotations
@@ -60,6 +63,9 @@ def main() -> int:
     parser.add_argument("--config", default=None, help="path to config.yaml")
     parser.add_argument("--model", choices=sorted(BUILDERS), action="append",
                         help="build only this table (repeatable; default: both)")
+    parser.add_argument("--no-coverage-cut", action="store_true",
+                        help="write every row instead of applying decision (c)'s "
+                             "coverage cut; for auditing what the cut removes")
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO,
@@ -84,6 +90,11 @@ def main() -> int:
         frame, counts = BUILDERS[name](observed, forecasts, labels, cfg, feat_cfg)
         validate.report_build(name, counts)
         validate.run_all(name, frame, labels, cfg, feat_cfg)
+        if not args.no_coverage_cut:
+            frame = assemble.apply_coverage_cut(frame, feat_cfg)
+            validate.report_cut(name, counts["rows_kept"], len(frame), feat_cfg)
+        else:
+            print(f"\n{name}: --no-coverage-cut -- decision (c)'s cut NOT applied")
         path = cfg.processed_dir / f"{cfg.station.id}_features_{name}.parquet"
         assemble.write(frame, path)
         print(f"\nwrote {len(frame):,} rows x {frame.shape[1]} cols -> {path}")

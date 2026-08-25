@@ -23,6 +23,11 @@ def report_build(name: str, counts: dict) -> None:
     print(f"    no forecast issued before cutoff : {counts['no_forecast']:,}")
     print(f"    no CLI label for the target day  : {counts['no_label']:,}")
     print(f"    no observation visible yet       : {counts['no_observation']:,}")
+    collapsed = counts.get("collapsed_duplicate_instants", 0)
+    if collapsed:
+        print(f"  collapsed {collapsed:,} duplicate rows where a forecast issuance and an "
+              "observation\n    bin close landed on the same instant with an identical "
+              "feature vector\n    (trigger records both, e.g. `forecast+observation`)")
 
 
 def assert_no_leakage(rows: pd.DataFrame, cfg: Config, fcfg: FeaturesConfig) -> None:
@@ -124,3 +129,11 @@ def run_all(name: str, rows: pd.DataFrame, labels: pd.DataFrame,
           "(no row reads a bin that had not closed, or a run not yet issued)")
     report_forecast(name, rows, fcfg)
     report_coverage(name, rows, fcfg)
+
+
+def report_cut(name: str, before: int, after: int, fcfg: FeaturesConfig) -> None:
+    """What decision (c)'s confirmed cut actually removed, on every build."""
+    print(f"\n{name}: decision (c) cut applied at "
+          f">= {fcfg.min_window_coverage_frac:.0%} of the trailing-24h window")
+    print(f"  {before:,} rows -> {after:,} kept "
+          f"({after / before:.1%}); {before - after:,} removed as under-covered")
