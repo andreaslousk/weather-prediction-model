@@ -285,7 +285,11 @@ The gap is also **wider than (b) assumed** — measured at 51 days 13 hours,
 2023-10-30 11:30 to 2023-12-21 00:30 local standard, spanning three calendar
 months. That is corrected in
 [data_extraction.md](data_extraction.md#coverage--read-this-before-modeling),
-which had recorded the same gap while attributing it to a 2025 date range.
+which had recorded the same gap while attributing it to a 2025 date range. The
+December portion was checked as well, so the "no source exists" finding covers
+the whole gap: NCEI's one-minute pg2 page (the one carrying temperature) is
+absent for 2023-12 entirely, and the pg1 file that does exist starts at
+2023-12-21 00:32 — nothing for December 1–20. Detail in [STATE.md](STATE.md).
 
 ## Three defects found by inspecting real rows
 

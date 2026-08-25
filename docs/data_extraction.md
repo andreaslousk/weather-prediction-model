@@ -157,7 +157,11 @@ pipeline:
   first twenty of December along with all of November. An earlier version of
   this document attributed the 51.5-day figure to "2025-02-20 → 2025-03-03
   region and similar"; that was wrong, and the two statements were describing
-  the same gap without either saying so.
+  the same gap without either saying so. Session 5 also confirmed the gap is
+  the archive's, not this pipeline's: NCEI's own ASOS one-minute file for KNYC
+  resumes at **2023-12-21 00:32** local standard, the same instant this series
+  does, and NCEI holds nothing for 2023-11 or 2023-12-01..20 either. See
+  [STATE.md](STATE.md) — decision (b).
 - **2023 is the worst year at 60.1% coverage**, vs 82.3% for 2024 and 79.3% for
   2025. 2023-06 returns rows whose temperature field is null (11,466 valid of
   32,870 rows).

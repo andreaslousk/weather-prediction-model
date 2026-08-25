@@ -672,14 +672,51 @@ entirely from October and its label from CLI; it never touches a November
 observation, which is exactly what the `tomorrow` target's causality guarantee
 promises.
 
-**The gap is wider than the question assumed — measured, not inherited.** (b)
-was posed as "backfill 2023-11", but the actual hole runs **2023-10-30 11:30 →
-2023-12-21 00:30 local standard, 51 days 13 hours**, taking the last two days
-of October and the first twenty of December with it. This is the same
-"longest 51.5 days" gap `data_extraction.md` had recorded while attributing it
-to a 2025 date range; that mis-attribution is now corrected there. The decision
-is unaffected and if anything reinforced — the hole is larger than the question
-supposed, and no 1-minute source exists for its November portion.
+### The gap is wider than the question assumed — measured, not inherited
+
+(b) was posed as "backfill **2023-11**", but the actual hole runs
+**2023-10-30 11:30 → 2023-12-21 00:30 local standard — 51 days 13 hours**,
+taking the last two days of October and the first twenty of December with it.
+It is the longest gap in stage 1's series. `data_extraction.md` had recorded
+this same gap twice without either statement referring to the other — once as
+"2023-11 is entirely absent" and once as a "longest 51.5 days" gap attributed
+to a **2025** date range. That mis-attribution is corrected there; this is the
+authoritative description.
+
+**The December portion was then checked too, so the finding covers the whole
+gap rather than only the month the question named.** NCEI's ASOS one-minute
+archive publishes two pages per station-month — pg1 (precipitation and wind)
+and **pg2, which carries temperature**:
+
+| month | pg1 | pg2 (temperature) |
+|---|---|---|
+| 2023-08 / -09 / -10 | present | present |
+| **2023-11** | **absent** | **absent** |
+| **2023-12** | present | **absent** |
+| 2024-01 / -02 | present | present |
+
+The 2023-12 pg1 file that does exist holds **15,666 records covering only
+2023-12-21 00:32 → 2023-12-31 23:59** — eleven days, nothing for December 1–20.
+The pg2 file for that month does not exist at all: a direct request returns
+**404**, it is absent from an 871-file listing, and sort-order neighbours
+(`KNUI`, `KNYG`) confirm where it would sit.
+
+**So no 1-minute data of any kind exists for KNYC across the December 1–20
+portion either, and no temperature-bearing page exists for December at all.**
+The open thread is closed: the "no source exists" finding now covers the entire
+51.5-day gap, not just November.
+
+Two things that independently corroborate stage 1: the NCEI pg1 file begins at
+**2023-12-21 00:32** local standard and stage 1's first populated bin after the
+gap is **2023-12-21 00:30** — the same instant. Stage 1's gap boundary faithfully
+mirrors the archive rather than reflecting a fetch failure.
+
+**One claim narrowed for accuracy.** Stage 1 *does* carry temperature for
+2023-12-21 onward, while NCEI's pg2 for that month is absent entirely — so IEM's
+1-minute temperature does not come solely from these NCEI monthly files, and
+calling NCEI simply "upstream of IEM" was a simplification. The accurate
+statement is narrower and still sufficient: **neither public archive holds
+1-minute data for this gap.**
 
 ## Open threads — carried forward, not acted on
 
