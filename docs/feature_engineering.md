@@ -5,9 +5,9 @@ hour, carrying two training targets. Nothing is fetched — this stage is
 derived-layer only and replays the processed tables, so it is `--no-fetch` by
 construction and costs the upstream services nothing.
 
-> **STATUS: (c) is RESOLVED at ≥50% and applied. (a) and (b) remain
-> UNRESOLVED**, and are deliberately untouched — both sit downstream of (c),
-> and (b) is only reachable once (a) lands.
+> **STATUS: (a), (b) and (c) are all RESOLVED**, each at its own gate, in that
+> dependency order. Outcomes and evidence: (c) below; (a) and (b) in
+> [STATE.md](STATE.md).
 
 ## Run it
 
@@ -265,9 +265,27 @@ report, rejected on its own terms (rule 12), not adopted by resemblance.
 **No cut at all** — would retain ~3,100 rows whose trailing window is literally
 empty and whose observation features are 100% null.
 
-### Not decided here
+### What (c) settled for (a) and (b)
 
-(a) and (b) sit downstream of (c) and are **untouched**.
+(a) and (b) were then taken at their own gates, in that order, and both are
+resolved — see [STATE.md](STATE.md). (a) kept 2023 with `obs_coverage_24h` as
+the mechanism and no sample weighting. (b) declined any backfill of the 2023
+gap: NCEI ISD holds that month only at hourly cadence (median 60 min, 717 of
+781 observations at :51 past the hour) and would populate **0 of 1,440**
+30-minute bins under stage 1's `min_obs_per_bin: 5`, while NCEI's own ASOS
+one-minute archive has no KNYC file for 2023-11 at all.
+
+That decision required **no code change here**. The gap was already absent from
+stage 1's output before this stage existed: 0 feature rows have a `local_day`
+or a `target_today` in November 2023, and the single row with a
+`target_tomorrow` there sits on 2023-10-31, drawing every feature from October
+and its label from CLI.
+
+The gap is also **wider than (b) assumed** — measured at 51 days 13 hours,
+2023-10-30 11:30 to 2023-12-21 00:30 local standard, spanning three calendar
+months. That is corrected in
+[data_extraction.md](data_extraction.md#coverage--read-this-before-modeling),
+which had recorded the same gap while attributing it to a 2025 date range.
 
 ## Three defects found by inspecting real rows
 

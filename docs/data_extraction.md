@@ -150,11 +150,19 @@ pipeline:
 - **2023-11 is entirely absent** — the endpoint returns a bare header for that
   month. The standard hourly METAR service *does* have data for those days, so
   the station was reporting; the 1-minute archive simply lacks it.
+- **That gap is wider than one month, and it is the longest in the series.**
+  Measured in session 5: the last populated bin before it is **2023-10-30
+  11:30** local standard and the first after it is **2023-12-21 00:30** — a
+  continuous **51 days 13 hours**, taking the last two days of October and the
+  first twenty of December along with all of November. An earlier version of
+  this document attributed the 51.5-day figure to "2025-02-20 → 2025-03-03
+  region and similar"; that was wrong, and the two statements were describing
+  the same gap without either saying so.
 - **2023 is the worst year at 60.1% coverage**, vs 82.3% for 2024 and 79.3% for
   2025. 2023-06 returns rows whose temperature field is null (11,466 valid of
   32,870 rows).
-- 439 gaps total; median 7h, 87 longer than 12h, longest 51.5 days
-  (2025-02-20 → 2025-03-03 region and similar).
+- 439 gaps total; median 7h, 87 longer than 12h, longest **51.5 days**
+  (2023-10-30 → 2023-12-21, above).
 
 The reassuring part: **missingness is uniform across the UTC hour**, 72–76% in
 every hour of the day. The gaps are not concentrated in the afternoon, so they
