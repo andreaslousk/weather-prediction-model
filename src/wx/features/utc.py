@@ -17,6 +17,12 @@ from __future__ import annotations
 import pandas as pd
 
 DTYPE = "datetime64[us, UTC]"
+# Local-standard DAY columns are naive dates, and they have the same problem for
+# a second reason: stage 2's parquet round-trips them as `datetime64[s]` while
+# `pd.date_range` produces `datetime64[ns]`. They are equal values in different
+# resolutions, and `merge_asof` rejects the join rather than coercing -- so the
+# day keys are pinned too, not just the instants.
+DAY_DTYPE = "datetime64[us]"
 
 
 def canonical(values):
@@ -24,10 +30,18 @@ def canonical(values):
     return values.astype(DTYPE)
 
 
-def canonical_frame(frame: pd.DataFrame, columns) -> pd.DataFrame:
-    """Same, for named timestamp columns of a frame."""
+def canonical_day(values):
+    """Coerce a naive local-standard day Series or Index to one resolution."""
+    return values.astype(DAY_DTYPE)
+
+
+def canonical_frame(frame: pd.DataFrame, columns=(), day_columns=()) -> pd.DataFrame:
+    """Same, for named timestamp and local-day columns of a frame."""
     out = frame.copy()
     for column in columns:
         if column in out.columns:
             out[column] = canonical(out[column])
+    for column in day_columns:
+        if column in out.columns:
+            out[column] = canonical_day(out[column])
     return out

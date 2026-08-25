@@ -1,43 +1,65 @@
-"""Forecast features: the freshest as-issued NBM forecast for the target day.
+"""Forecast features, for both target days, from one shared availability rule.
 
-For each row, the forecast the model would actually have had in hand at its
-own cutoff -- the latest run ISSUED before the cutoff that carries a `txn`
-maximum for the target local-standard day.
+THE AVAILABILITY RULE -- read this before changing anything here.
 
-Three things this deliberately does not do:
+A forecast run counts as available to a row only once **a later NBM cycle has
+already fired**. That is the "previous completed cycle" policy, and it exists
+to remove a real ambiguity rather than to be conservative for its own sake:
+the archive records each run's CYCLE time (01/07/13/19Z), not the time its
+bulletin was actually transmitted, and the bulletin lands some minutes later.
+Testing `issue_time < cutoff` would hand a row a bulletin that had not been
+sent yet at that instant; inventing a transmission lag would fabricate
+precision the source does not give (CLAUDE.md rule 6).
 
-  * It never selects on `target_time`. A forecast's target is by construction
-    in the future of its issue (CLAUDE.md rule 6 asserts lead > 0), so
-    filtering on the target rather than the issue would admit runs that had
-    not happened yet -- the exact leak rule 4 exists to stop.
-  * It never fills a missing run from a neighbour. Four cycles per model are
-    absent from the archive; where one is, the row simply carries the older
-    run and says so in `fcst_age_h` (CLAUDE.md rule 7).
-  * It carries ONE product, not a union of NBS and NBE (CLAUDE.md rule 8).
-    NBE begins at lead 17h, so on any day-of cutoff after mid-morning it has
-    no forecast for that day at all -- a structurally absent column, not a
-    missing value, and the two are indistinguishable once both are null.
+"A later cycle has fired" needs no measurement and no invented constant. It is
+read straight off the archive's own cycle sequence, so a MISSING cycle
+correctly defers availability to the next one that actually exists rather than
+to a nominal +6h that never happened.
+
+Measured cost of the policy, `txn` against the CLI label: MAE 1.96 -> 2.03 degF
+on the day-before framing (+0.067) and 1.82 -> 1.82 on the day-of framing
+(-0.002), against a ~2 degF baseline. Effectively free.
+
+TWO TARGETS, ONE RULE. Every row carries forecast features for its own local
+day and for the next one, produced by the same function called twice. This is
+not a union of two column sets (CLAUDE.md rule 8): both are the same fields
+from the same product under the same availability rule, and both are populated
+on essentially every row -- asserted on each build.
 
 `txn` at 00Z on D+1 is local day D's maximum; stage 2 already resolved that
-mapping into `target_local_day`, so this module takes it as given rather than
-re-deriving it (docs/forecast_extraction.md).
+mapping into `target_local_day`, so this module takes it as given.
 """
 
 from __future__ import annotations
 
 import pandas as pd
 
-from .availability import visible_forecasts
 from .config import MODEL_LEAD_BAND_HOURS, FeaturesConfig
 
 CARRIED = {
-    "txn": "fcst_txn_f",
-    "xnd": "fcst_xnd_f",
-    "tmp": "fcst_tmp_f",
-    "tsd": "fcst_tsd_f",
-    "dpt": "fcst_dpt_f",
-    "dsd": "fcst_dsd_f",
+    "txn": "txn_f",
+    "xnd": "xnd_f",
+    "tmp": "tmp_f",
+    "tsd": "tsd_f",
+    "dpt": "dpt_f",
+    "dsd": "dsd_f",
 }
+REST_OF_DAY = {"tmp": "tmp_rest_max_f", "tsd": "tsd_rest_max_f"}
+
+
+def completed_at(forecasts: pd.DataFrame, fcfg: FeaturesConfig) -> pd.Series:
+    """Map each cycle time to the instant it counts as completed.
+
+    That instant is the next cycle this product actually has in the archive.
+    The final cycle has no successor and is therefore never available -- it is
+    dropped rather than given an invented availability time.
+    """
+    cycles = pd.DatetimeIndex(
+        sorted(forecasts.loc[forecasts["model"] == fcfg.forecast_model, "issue_time"].unique())
+    )
+    if len(cycles) < 2:
+        raise ValueError(f"need at least two {fcfg.forecast_model} cycles to define availability")
+    return pd.Series(cycles[1:], index=cycles[:-1], name="available_at")
 
 
 def daily_max_forecasts(forecasts: pd.DataFrame, fcfg: FeaturesConfig) -> pd.DataFrame:
@@ -47,147 +69,113 @@ def daily_max_forecasts(forecasts: pd.DataFrame, fcfg: FeaturesConfig) -> pd.Dat
     ]
     if chosen.empty:
         raise ValueError(
-            f"no {fcfg.forecast_model} rows with txn_kind='max' in the forecasts "
-            "table -- stage 2 output looks wrong for this stage's needs"
+            f"no {fcfg.forecast_model} rows with txn_kind='max' in the forecasts table"
         )
     keep = ["issue_time", "target_time", "lead_hours", "target_local_day", *CARRIED]
-    return chosen[keep].sort_values(["target_local_day", "issue_time"]).reset_index(drop=True)
+    return chosen[keep].copy()
 
 
-def attach(rows: pd.DataFrame, forecasts: pd.DataFrame, fcfg: FeaturesConfig) -> pd.DataFrame:
-    """Latest run issued before each row's cutoff, for that row's target day.
-
-    Done as one sorted `merge_asof` per target day rather than a per-row scan:
-    both sides are sorted by issue/cutoff within the group, so "backward"
-    means "the newest run that had already been issued".
-    """
-    available = daily_max_forecasts(forecasts, fcfg)
-    left = rows.sort_values("cutoff").copy()
-    left["_issue_bound"] = left["cutoff"] - pd.Timedelta(hours=fcfg.min_forecast_age_hours)
-
-    merged = pd.merge_asof(
-        left,
-        available.rename(columns=CARRIED).sort_values("issue_time"),
-        left_on="_issue_bound",
-        right_on="issue_time",
-        by="target_local_day",
-        direction="backward",
-        allow_exact_matches=False,
-    )
-    merged = merged.rename(columns={
-        "issue_time": "fcst_issue_time",
-        "target_time": "fcst_target_time",
-        "lead_hours": "fcst_lead_h",
-    })
-    merged["fcst_age_h"] = (
-        merged["cutoff"] - merged["fcst_issue_time"]
-    ) / pd.Timedelta("1h")
-    return merged.drop(columns=["_issue_bound"])
-
-
-def assert_lead_band(rows: pd.DataFrame, fcfg: FeaturesConfig) -> tuple[float, float]:
-    """Confirm the chosen product actually spans every lead these rows need.
-
-    This is the evidence for carrying one product instead of two: if the
-    observed lead range sits inside the product's published band, no row is
-    reaching for a forecast the product never made, so no column is
-    structurally absent (CLAUDE.md rule 8).
-    """
-    leads = rows["fcst_lead_h"].dropna()
-    if leads.empty:
-        raise AssertionError("no row matched a forecast -- check the issue-time join")
-    low, high = MODEL_LEAD_BAND_HOURS[fcfg.forecast_model]
-    observed_low, observed_high = float(leads.min()), float(leads.max())
-    if observed_low < low or observed_high > high:
-        raise AssertionError(
-            f"{fcfg.forecast_model} serves leads {low}-{high}h but rows need "
-            f"{observed_low:.0f}-{observed_high:.0f}h. Carrying this product alone "
-            "would leave structurally absent forecast columns."
-        )
-    if (leads <= 0).any():
-        raise AssertionError(
-            "CLAUDE.md rule 6: a forecast row has lead_hours <= 0, i.e. it was "
-            "issued at or after the time it forecasts."
-        )
-    return observed_low, observed_high
-
-
-# ---------------------------------------------------------------------------
-# The rest-of-day forecast, and why the day-of model needs it.
-#
-# NBS's `txn` maximum for local day D bottoms out at lead 17h: the last run
-# that carries one is 07Z on D, which is 2 AM local standard time. VERIFIED on
-# the archive -- txn leads for a target day are exactly 17, 23, 29 ... 71h.
-# So for every day-of cutoff after 2 AM the daily-max forecast is FROZEN, and
-# by late evening it is 21h stale.
-#
-# The hourly `tmp` forecasts do not have that problem: they run 3-hourly from
-# lead 5h and refresh on all four cycles. Taking the max of `tmp` over the part
-# of day D still in the future at the cutoff gives the day-of model a forecast
-# input that actually updates during the day, from the same product and the
-# same already-derived stage 2 columns -- no new source, no union.
-#
-# It is a DIFFERENT quantity from `txn` (a max of 3-hourly point forecasts
-# under-samples a true daily max) and is carried alongside it, not instead.
-# ---------------------------------------------------------------------------
-
-REST_OF_DAY = {"tmp": "fcst_tmp_rest_max_f", "tsd": "fcst_tsd_rest_max_f"}
-
-
-def _hourly_forecasts(forecasts: pd.DataFrame, fcfg: FeaturesConfig) -> pd.DataFrame:
+def hourly_forecasts(forecasts: pd.DataFrame, fcfg: FeaturesConfig) -> pd.DataFrame:
+    """Rows of the chosen product carrying an hourly point temperature."""
     hourly = forecasts[
         (forecasts["model"] == fcfg.forecast_model) & forecasts["tmp"].notna()
     ]
-    keep = ["issue_time", "target_time", "target_local_day", "tmp", "tsd"]
-    return hourly[keep].sort_values(["target_local_day", "issue_time", "target_time"])
+    return hourly[["issue_time", "target_time", "target_local_day", "tmp", "tsd"]].copy()
 
 
-def attach_rest_of_day(rows: pd.DataFrame, forecasts: pd.DataFrame,
-                       fcfg: FeaturesConfig) -> pd.DataFrame:
-    """Max forecast `tmp` over the part of the target day still ahead.
+def _available(frame: pd.DataFrame, completed: pd.Series) -> pd.DataFrame:
+    out = frame.copy()
+    out["available_at"] = out["issue_time"].map(completed)
+    return out.dropna(subset=["available_at"]).sort_values("available_at")
 
-    Two backward/forward asof joins rather than a per-row scan:
-      1. backward on `issue_time` -- the freshest run available at the cutoff
-         that says anything about the target day at all;
-      2. forward on `target_time`, within that run -- the first valid hour
-         STILL IN THE FUTURE at the cutoff, carrying a reverse cumulative max
-         over that hour and every later one of the same day.
 
-    Both directions are anchored on the row's own cutoff, so the result can
-    only ever summarise forecast hours the row is entitled to see.
+def attach_daily_max(rows: pd.DataFrame, forecasts: pd.DataFrame, completed: pd.Series,
+                     target_column: str, prefix: str, fcfg: FeaturesConfig) -> pd.DataFrame:
+    """Newest COMPLETED run carrying a daily max for `target_column`'s day."""
+    available = _available(daily_max_forecasts(forecasts, fcfg), completed)
+    available = available.rename(columns=CARRIED)
+    available = available.rename(columns={c: f"{prefix}_{c}" for c in CARRIED.values()})
+    available = available.rename(columns={
+        "issue_time": f"{prefix}_issue_time",
+        "target_time": f"{prefix}_target_time",
+        "lead_hours": f"{prefix}_lead_h",
+    })
+
+    left = rows.sort_values("cutoff")
+    merged = pd.merge_asof(
+        left, available.rename(columns={"target_local_day": target_column}),
+        left_on="cutoff", right_on="available_at",
+        by=target_column, direction="backward", allow_exact_matches=False,
+    )
+    merged[f"{prefix}_age_h"] = (
+        merged["cutoff"] - merged[f"{prefix}_issue_time"]
+    ) / pd.Timedelta("1h")
+    return merged.drop(columns=["available_at"])
+
+
+def attach_rest_of_day(rows: pd.DataFrame, forecasts: pd.DataFrame, completed: pd.Series,
+                       target_column: str, prefix: str, fcfg: FeaturesConfig) -> pd.DataFrame:
+    """Max forecast `tmp` over the part of the target day still ahead of the cutoff.
+
+    NBS's `txn` for a day is available only at leads 17-71h, so the last run
+    carrying one for day D is 07Z on D -- 2 AM local standard. After that the
+    daily-max forecast is frozen for the rest of D. The hourly `tmp` fields run
+    3-hourly from lead 5h and refresh every cycle, so this gives a forecast
+    input that keeps moving. It is a DIFFERENT quantity from `txn` (a max of
+    3-hourly point forecasts under-samples a true daily max) and is carried
+    alongside it, never instead.
+
+    Two asof joins, both anchored on the row's own cutoff: backward on
+    availability for the freshest completed run, then forward on `target_time`
+    for the first forecast hour still ahead, carrying a reverse cumulative max
+    over that hour and every later one of the same day.
     """
-    hourly = _hourly_forecasts(forecasts, fcfg)
+    hourly = hourly_forecasts(forecasts, fcfg).sort_values(
+        ["target_local_day", "issue_time", "target_time"])
 
-    # Reverse cumulative max within (target day, run): "the highest tmp this
-    # run forecasts for this day from this hour onward".
     reversed_ = hourly.iloc[::-1]
     grouped = reversed_.groupby(["target_local_day", "issue_time"], sort=False)
     rest = hourly.copy()
     for source, name in REST_OF_DAY.items():
-        rest[name] = grouped[source].cummax().iloc[::-1]
+        rest[f"{prefix}_{name}"] = grouped[source].cummax().iloc[::-1]
 
-    left = rows.sort_values("cutoff").copy()
-    left["_issue_bound"] = left["cutoff"] - pd.Timedelta(hours=fcfg.min_forecast_age_hours)
+    runs = _available(hourly[["target_local_day", "issue_time"]].drop_duplicates(), completed)
+    left = pd.merge_asof(
+        rows.sort_values("cutoff"),
+        runs.rename(columns={"target_local_day": target_column,
+                             "issue_time": f"{prefix}_rest_issue_time"}),
+        left_on="cutoff", right_on="available_at",
+        by=target_column, direction="backward", allow_exact_matches=False,
+    ).drop(columns=["available_at"])
 
-    runs = (hourly[["target_local_day", "issue_time"]].drop_duplicates()
-            .sort_values("issue_time"))
-    left = pd.merge_asof(left, runs.rename(columns={"issue_time": "rest_issue_time"}),
-                         left_on="_issue_bound", right_on="rest_issue_time",
-                         by="target_local_day", direction="backward",
-                         allow_exact_matches=False)
-
-    rest = rest.rename(columns={"issue_time": "rest_issue_time"}).sort_values("target_time")
-    left = left.sort_values("cutoff")
+    rest = rest.rename(columns={"target_local_day": target_column,
+                                "issue_time": f"{prefix}_rest_issue_time"})
+    columns = [target_column, f"{prefix}_rest_issue_time", "target_time",
+               *(f"{prefix}_{n}" for n in REST_OF_DAY.values())]
     merged = pd.merge_asof(
-        left,
-        rest[["rest_issue_time", "target_local_day", "target_time", *REST_OF_DAY.values()]],
+        left.sort_values("cutoff"), rest[columns].sort_values("target_time"),
         left_on="cutoff", right_on="target_time",
-        by=["target_local_day", "rest_issue_time"],
+        by=[target_column, f"{prefix}_rest_issue_time"],
         direction="forward", allow_exact_matches=False,
     )
-    merged = merged.rename(columns={"target_time": "fcst_rest_first_target"})
-    merged["fcst_rest_age_h"] = (
-        merged["cutoff"] - merged["rest_issue_time"]
-    ) / pd.Timedelta("1h")
-    return merged.rename(columns={"rest_issue_time": "fcst_rest_issue_time"}).drop(
-        columns=["_issue_bound"])
+    return merged.rename(columns={"target_time": f"{prefix}_rest_first_target"})
+
+
+def assert_lead_band(rows: pd.DataFrame, prefix: str, fcfg: FeaturesConfig) -> tuple[float, float]:
+    """Confirm the chosen product spans every lead these rows need."""
+    leads = rows[f"{prefix}_lead_h"].dropna()
+    if leads.empty:
+        raise AssertionError(f"no row matched a {prefix} forecast -- check the availability join")
+    low, high = MODEL_LEAD_BAND_HOURS[fcfg.forecast_model]
+    seen_low, seen_high = float(leads.min()), float(leads.max())
+    if seen_low < low or seen_high > high:
+        raise AssertionError(
+            f"{fcfg.forecast_model} serves leads {low}-{high}h but {prefix} rows need "
+            f"{seen_low:.0f}-{seen_high:.0f}h; carrying this product alone would leave "
+            "structurally absent forecast columns."
+        )
+    if (leads <= 0).any():
+        raise AssertionError(
+            f"CLAUDE.md rule 6: a {prefix} forecast row has lead_hours <= 0."
+        )
+    return seen_low, seen_high

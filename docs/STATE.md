@@ -13,9 +13,9 @@ No model, no backtest, no trading logic and no real-time path exists — by
 design.
 
 **Gate (c) is RESOLVED at ≥50% and applied. (a) and (b) remain UNRESOLVED.**
-That is the single most important thing to carry into the next session, along
-with one further open item stage 4 surfaced —
-[forecast availability at the cycle instant](#open--forecast-availability-at-the-cycle-instant).
+That is the single most important thing to carry into the next session. The
+forecast-availability question stage 4 surfaced is now **closed** — see
+[the forecast availability rule](#the-forecast-availability-rule--the-cycle-time-ambiguity-closed).
 
 > **Session 5 read the record here carefully first.** An earlier stage-4
 > attempt (PR #6, commit `3d3c3ff`) resolved all three gates in one pass and
@@ -420,175 +420,164 @@ Full detail: [label_extraction.md](label_extraction.md).
 
 ## What stage 4 produced
 
-Two causal feature tables over stages 1–3, both predicting **the same
-quantity**: local-standard day D's official CLI daily maximum. CLAUDE.md rule 1
-— the running observed max is a feature in both, never a target and never a
-truncation bound. Full detail:
+**One causal feature table** over stages 1–3: one row per local-standard hour,
+carrying two training targets. Full detail:
 [feature_engineering.md](feature_engineering.md).
 
-| | day-before | day-of |
+`data/processed/KNYC_features_hourly.parquet` — **21,563 rows × 68 columns**,
+from 26,304 hourly cutoffs. The build fetches nothing; it replays the processed
+layer, so it is `--no-fetch` by construction.
+
+| Column | Meaning |
+|---|---|
+| `tmax_f_today` | official CLI maximum for the row's **own** local day |
+| `tmax_f_tomorrow` | official CLI maximum for the **next** local day |
+
+Both come only from stage 3's CLI table (rule 1). The running observed max is a
+**feature** in both framings — never a target, never a truncation bound. 21,491
+rows are usable for both targets; 24 for `today` only and 24 for `tomorrow`
+only (a row missing one label is kept — it remains a valid example for the
+other).
+
+**No row is filtered by hour.** An early-morning row is a legitimate input for
+both targets. The only cut applied is decision (c)'s coverage cut.
+
+### This replaced a two-table design, on evidence
+
+Stage 4 first built two tables — a day-before table (event-driven rows during
+D−1) and a day-of table (hourly rows during D). The single table is **not a
+merge of those**; it is one feature definition evaluated hourly, which works
+because the features a row may causally see do not depend on which day is being
+predicted. That removes the rule-8 question entirely: one feature set reused,
+not two column sets stitched together.
+
+- **The event-driven cadence bought redundancy, not signal** — ~36 rows a day
+  against a fixed clock's 24, covering essentially the same days (966 vs 962
+  target days). It also self-selected onto well-covered periods, since a row
+  could only exist where an observation had arrived.
+- **Forecast triggers were inert.** Under a strict `issue_time < cutoff` test,
+  no forecast-triggered row could see the run that triggered it, and 3,062 of
+  3,581 (85.5%) were byte-identical duplicates of an observation row.
+
+### The forecast availability rule — the cycle-time ambiguity, closed
+
+> **A run counts as available only once a later NBM cycle has already fired.**
+
+The archive records each run's **cycle** time, not its transmission time.
+Testing `issue_time < cutoff` hands a row a bulletin not yet sent; inventing a
+lag fabricates precision the source does not give (rule 6). *"A later cycle has
+fired"* needs neither — it is read off the archive's own cycle sequence, so a
+missing cycle correctly defers availability to the next one that exists.
+
+**Measured cost:** `txn` MAE 1.96 → 2.03 °F on the `tomorrow` framing
+(**+0.067**) and 1.82 → 1.82 on `today` (**−0.002**), against a ~2 °F baseline.
+Effectively free.
+
+### Structural finding — the daily max freezes at 2 AM
+
+NBS's `txn` for local day D is available only at leads 17–71h, so the last run
+carrying one is **07Z on D — 2:00 AM local standard**. Every later cutoff on D
+holds a frozen daily-max forecast. Addressed with
+`fcst_{target}_tmp_rest_max_f` — the max forecast `tmp` over the part of the
+target day still ahead — from the same product and the same stage-2 columns.
+NBE does not help: it also starts at lead 17h, and carrying it would leave
+structurally absent columns after mid-morning (rule 8). NBE stays an
+**anticipated widening**.
+
+### Causality — verified per target, independently
+
+Asserted on every build against each target's own day, not inferred from the
+other:
+
+| | `today` | `tomorrow` |
 |---|---|---|
-| Runs during | local-standard day **D−1** | local-standard day **D** |
-| Update trigger | **event-driven** — a stage-1 bin closes, or an NBM run is issued | **hourly clock** from local-standard midnight |
-| Rows delivered | **37,434** × 50 | **21,539** × 51 |
-| Mean per-row coverage (pre-cut) | 86.0% | 73.9% |
+| Cutoff before the target day ends | all rows | all rows |
+| Cutoff sits … before that day ends | 1–24h | 25–48h |
+| Rows that can read **any** observation of the target day | 20,684 | **0** |
 
-`data/processed/KNYC_features_{day_before,day_of}.parquet`. The build fetches
-nothing — it replays the processed layer, so it is `--no-fetch` by
-construction.
+The `tomorrow` target is strictly blind to its own day — the largest
+`obs_visible_through − tomorrow's midnight` in the table is **−1.5h**.
 
-### The causality boundary — one implementation
+**Brute-force re-verified** against stage 1 on 1,500 random rows, recomputing
+features from the raw series without using this stage's code: **0 mismatches**
+on `obs_tmpf_max_24h`, `obs_bins_24h` and `day_tmpf_max_so_far`; 0 rows reading
+at or after their own cutoff. Both label columns match CLI on every row.
 
-`src/wx/features/availability.py`. Two boundaries, and conflating them is the
-classic leak:
+### Three defects found by inspecting real rows — all fixed
 
-- **A stage-1 bin is not readable until it has closed.** The bin stamped 14:00
-  covers `[14:00, 14:30)`, so a row whose cutoff is 14:00 may read bins stamped
-  up to **13:30**. `features.observation_lag_bins` cannot be set below 1 —
-  a lag of 0 leaks half an hour of the future into every row and still produces
-  a table that looks entirely plausible.
-- **Forecasts are filtered on `issue_time`, never `target_time`.** A forecast's
-  target is by construction in the future of its issue, which is exactly why
-  filtering on the wrong one hands the model the answer.
+Each was invisible in every summary table; each is now a build-time assertion.
 
-Archive lag is deliberately **not** modelled: an observation exists once its
-bin closes and a forecast exists once its cycle is issued. These are training
-sources with no real-time path (rule 10), so there is no live feed whose
-latency the cutoffs would have to match.
+1. **Trailing windows could belong to another instant.** Stage 1 omits absent
+   bins, so a row whose boundary fell in a gap was `merge_asof`-matched to the
+   last bin that existed and inherited *its* trailing-window summary. A row at
+   8 PM on 2025-12-31 reported `obs_bins_24h = 42` when its true trailing 24h
+   held **zero** — and that number is the numerator of `obs_coverage_24h`,
+   **what decision (c) filters on**. Fixed by reindexing to a complete
+   30-minute grid; the build now asserts every boundary matches its own grid
+   position.
+2. **The running max vanished whenever the last visible bin was empty** —
+   `cummax` returns NaN at NaN positions — hitting **11.1% of day-of rows**.
+   Carried forward within the day now. Not rule-7 filling: an empty bin
+   contributes nothing to a max. Same cause nulled `obs_tmpf_trend_*` on 14.5%.
+3. **Forecast triggers inert and duplicating rows** (superseded design),
+   resolved at the source by the fixed hourly clock plus the availability rule.
 
-### Structural finding — NBM's daily max stops refreshing at 2 AM
+### The truncation-bound caveat, re-measured — corrects a number above
 
-**Verified this session.** NBS's `txn` maximum for local day D is available
-only at leads 17, 23, 29 … 71h, so the last run carrying one is **07Z on D —
-2:00 AM local standard time**. Every day-of cutoff after that holds a *frozen*
-daily-max forecast, 21h stale by late evening (median age at cutoff 10.0h).
-NBE does not help: it also starts at lead 17h.
-
-The day-of model would therefore have had no forecast input that updates during
-the day. The fix uses the same product and the same stage-2 columns — no new
-source, no union: **`fcst_tmp_rest_max_f`**, the max forecast `tmp` over the
-part of day D still ahead of the cutoff, from the freshest run available then.
-Median run age 4.0h against `txn`'s 10.0h. It is a different quantity from
-`txn` (a max of 3-hourly point forecasts under-samples a true daily max), so it
-is carried *alongside*, not instead.
-
-`features.forecast_model: NBS` alone, per rule 8: NBE begins at lead 17h and so
-would be structurally absent on every day-of cutoff after mid-morning. NBE
-stays an **anticipated widening** for a longer-horizon model, not a rejection.
-
-### Verified this session
-
-- **Causality asserted every build**, and additionally hand-checked: for the
-  day-of row of 2024-07-18 at 2:00 PM local standard, 28 bins are visible,
-  their hand-computed max is 86.0 °F, the table says 86.0 °F, and the first
-  hidden bin (85.0 °F) is not incorporated.
-- **Handoff**: all 1,093 hour-0 day-of rows carry `day_bins_so_far == 0` and a
-  null running max — they know nothing of their own day.
-- **Monotone information**: the day-of running max decreases within a day on
-  **0 of 1,094 days**.
-- **Label provenance**: `tmax_f` equals the CLI label on 100% of rows in both
-  tables; the build fails if the label column is ever *identical* to
-  `day_tmpf_max_so_far`, `obs_tmpf_max_24h` or `fcst_txn_f`.
-- **Stages 1–3 unchanged**: all three rebuild from cache to identical counts
-  (52,534 bins / 201,445 forecast rows / 1,094 labels) after the `features:`
-  config block was appended.
-
-### The truncation-bound caveat, re-measured — this corrects a number above
-
-[The hard downstream rule](#the-hard-downstream-rule) cites a prior measurement
-that a plain running max exceeded the official high on **1.1% of days, worst
-+4.4 °C**. Re-measured on this project's own series (780 well-formed days):
-
-- The running max exceeds the label on **31.4%** of days — far more often.
-- But **232 of the 245 exceedances are exactly +1 °F**: stage 1's `tmpf_max`
-  is a max of 1-minute readings and CLI is a whole-degree official value, so a
-  systematic +1 °F offset is the normal case, not a defect.
-- The hazardous tail matches the prior figure closely: **≥2 °F on 1.67%**,
-  **≥4 °F on 0.38%**, worst **+19 °F**.
-
-Conclusion unchanged and reinforced. Nothing was built toward truncation.
+[The hard downstream rule](#the-hard-downstream-rule) cites **1.1% of days,
+worst +4.4 °C**. Re-measured on 780 well-formed days: the running max exceeds
+the label on **31.4%** of days, but **232 of 245 exceedances are exactly
++1 °F** (a 1-minute max against a whole-degree official value). The hazardous
+tail matches the prior figure: **≥2 °F on 1.67%**, **≥4 °F on 0.38%**, worst
+**+19 °F**. Conclusion unchanged and reinforced; nothing was built toward
+truncation.
 
 ### Gate (c) — RESOLVED at ≥50%, confirmed and applied
 
-`features.min_window_coverage_frac: 0.50`. The cut is applied by default;
-`--no-coverage-cut` rebuilds unfiltered to audit what it removed.
+`features.min_window_coverage_frac: 0.50`. Applied by default;
+`--no-coverage-cut` rebuilds unfiltered.
 
-> **Coverage is the share of the trailing 24 hours of bins a row may see that
-> carry a temperature** — 48 bins, identical for both regimes, strictly
-> backward-looking. Minimum **≥ 50%**.
+> Coverage is **the share of the trailing 24 hours of bins a row may see that
+> carry a temperature** — 48 bins, strictly backward-looking. Minimum **≥50%**.
 
 **The unit was reframed from per-calendar-day to per-row, explicitly and with
 confirmation.** STATE.md originally wrote (c) as a per-day threshold, which
-assumed one training example per day; the two-regime shape gives ~36 + 24 rows
-per day with different information sets. Decisive reason: **a per-day rule is
-not implementable causally for the day-of regime** — filtering a 9 AM row on
-how covered the day *turned out* selects training rows on post-cutoff
-information, so the model would be trained on a population it cannot identify
-at prediction time. Full argument and the two secondary reasons:
-[feature_engineering.md](feature_engineering.md#gate-c--minimum-per-row-coverage--resolved-at-50).
+assumed one training example per day. Decisive reason: **a per-day rule is not
+implementable causally** — filtering a 9 AM row on how covered the day *turned
+out* selects training rows on post-cutoff information, so the model would be
+trained on a population it cannot identify at prediction time.
 
-**Why 50% and not higher.** Below it, `prev_day_tmpf_max` is null on 18–35% of
-rows; just above it, 2.1%, and the curve is flat thereafter. The day-level
-translation is what settled it against ≥65%: that would cost **21% of the days
-that keep most of their clock** (854 → 672) and fragment 2023 badly (whole
-retained days 218 → 117) for no measurable gain.
+**Why 50% and not higher.** Below it, `prev_day_tmpf_max` is null on 13–22% of
+rows; just above it, 2.4%, and flat thereafter. The day-level translation
+settled it against ≥65%, which costs **21% of the days that keep most of their
+clock** (854 → 672) and fragments 2023 (whole retained days 218 → 117) for no
+measurable gain.
 
-| threshold | day-of ≥1 row | day-of ≥18 of 24 rows | both regimes, decisive hours |
+| threshold | ≥1 row | ≥18 of 24 rows | both framings, decisive hours |
 |---|---|---|---|
 | no cut | 1,094 | 1,094 | 1,093 |
-| **≥ 50%** | **967** (282/341/344) | **854** (231/308/315) | **867** (235/315/317) |
-| ≥ 65% | 910 (246/328/336) | 672 (143/262/267) | 686 (146/272/268) |
-| ≥ 75% | 901 (243/326/332) | 626 (130/249/247) | 633 (132/254/247) |
+| **≥ 50%** | **967** | **854** | **874** (237/316/321) |
+| ≥ 65% | 910 | 672 | 686 |
 
-**The cut is hour-neutral** — `verified-this-session`. Day-of retention at ≥50%
-is flat across all 24 hours; afternoon-minus-overnight skew is −0.6% (2023),
-+0.9% (2024), −0.1% (2025), so it does not strip the hours in which the daily
-maximum occurs. This extends the raw-bin uniformity finding to the derived rule.
+**Target-independent by construction** — coverage does not depend on which day
+is predicted — and re-verified per target every build: retention skew
+(10 AM–4 PM minus midnight–5 AM) is **+0.0%** for both, and both lose the same
+127 target days. `verified-this-session`.
 
-**Rejected:** stage 2's ≥40/48 report cut, on its own terms (rule 12), not by
-resemblance; ≥65% and above; and no cut at all, which would keep 3,096 day-of
-rows whose trailing window is literally empty.
+**Rejected:** stage 2's ≥40/48 report cut, on its own terms (rule 12);
+≥65% and above; and no cut at all, which would keep ~3,100 rows whose trailing
+window is literally empty.
 
 **Bearing on (a):** "keep 2023" no longer means keeping 365 whole days — it
 means keeping hours from partially-retained days, so (a) must be argued on both
 a row count and a day count, and they do not move together.
 
-### Two defects the post-cut sample review found — both fixed
-
-Found by inspecting real rows, invisible in every summary table.
-
-- **Forecast triggers were inert and duplicated rows.** A cycle time is a whole
-  hour and bins close on the hour and half hour, so 3,062 of 3,581
-  forecast-trigger rows (85.5%) were byte-identical duplicates of an
-  observation row at the same instant, double-weighting it. Coincident rows are
-  now collapsed, `trigger` recording both events.
-- **The running max vanished whenever the last visible bin was empty.**
-  `cummax` returns NaN at NaN positions, so `day_tmpf_max_so_far` was null on
-  **11.1% of day-of rows** — the single most important feature for that regime
-  — while `day_bins_so_far` correctly reported bins seen. Fixed by carrying it
-  forward within the day. Not rule-7 filling: an empty bin contributes nothing
-  to a max, so the max is unchanged rather than unknown.
-
-### OPEN — forecast availability at the cycle instant
-
-**New, unresolved, and it blocks the day-before model's trigger meaning what it
-says.** The archive records each run's **cycle** time, not its transmission
-time. With a strict `issue_time < cutoff` test, a row cutting off exactly at a
-cycle instant cannot see that cycle — which is why forecast triggers are inert
-(median forecast age on them: 6.0h, i.e. the *previous* run). Options: treat
-the cycle time as the availability time (optimistic); set a positive
-`min_forecast_age_hours` (any value is invented — rule 6); or drop the forecast
-trigger (contradicts the stated model shape). Until settled, the day-before
-regime effectively updates on observations alone.
-
 ### A pointer for gate (b), carried in UNVERIFIED
 
 The reverted stage-4 attempt (`3d3c3ff`) claimed NCEI ISD holds only hourly
 METARs for KNYC in 2023-11 (median 60-minute cadence), which would defeat the
-"higher-resolution archive" premise behind (b). **That claim was not
-re-verified this session** and comes from reverted work — treat it as a lead to
-check, not a finding. (b) requires establishing what ISD actually has before
-any proposal is made.
+"higher-resolution archive" premise behind (b). **Not re-verified this
+session** and it comes from reverted work — a lead to check, not a finding.
 
 ## Open decisions — UNRESOLVED, for the modeling session
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env python
 """Build the stage 4 feature tables: derive -> assert causality -> validate.
 
-    python scripts/build_features.py             # rebuild both tables
-    python scripts/build_features.py --model day_of
+    python scripts/build_features.py                     # rebuild the table
+    python scripts/build_features.py --no-coverage-cut   # audit what the cut removes
 
 Derived-layer only. This stage fetches NOTHING -- it replays stages 1-3's
 processed outputs, so it is `--no-fetch` by construction and costs the upstream
@@ -36,12 +36,9 @@ from wx.features import assemble, validate  # noqa: E402
 from wx.features.config import load_features_config  # noqa: E402
 from wx.forecast.config import load_forecast_config  # noqa: E402
 from wx.label.config import load_label_config  # noqa: E402
-from wx.features.utc import canonical, canonical_frame  # noqa: E402
+from wx.features.utc import canonical, canonical_day, canonical_frame  # noqa: E402
 
-BUILDERS = {
-    "day_before": assemble.build_day_before,
-    "day_of": assemble.build_day_of,
-}
+
 
 
 def _load_sources(cfg, fcst_cfg, label_cfg):
@@ -53,7 +50,9 @@ def _load_sources(cfg, fcst_cfg, label_cfg):
     labels = pd.read_parquet(
         cfg.processed_dir / f"{label_cfg.cli.station_id}_labels.parquet")
     observed.index = canonical(observed.index)
-    forecasts = canonical_frame(forecasts, ["issue_time", "target_time"])
+    forecasts = canonical_frame(forecasts, ["issue_time", "target_time"],
+                                ["target_local_day"])
+    labels = canonical_frame(labels, day_columns=["local_day"])
     return observed.sort_index(), forecasts, labels
 
 
@@ -61,8 +60,6 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", default=None, help="path to config.yaml")
-    parser.add_argument("--model", choices=sorted(BUILDERS), action="append",
-                        help="build only this table (repeatable; default: both)")
     parser.add_argument("--no-coverage-cut", action="store_true",
                         help="write every row instead of applying decision (c)'s "
                              "coverage cut; for auditing what the cut removes")
@@ -86,18 +83,23 @@ def main() -> int:
     print(f"observation lag: {feat_cfg.observation_lag_bins} x {cfg.resample.bin} "
           "-- a bin is readable only once it has closed")
 
-    for name in (args.model or sorted(BUILDERS)):
-        frame, counts = BUILDERS[name](observed, forecasts, labels, cfg, feat_cfg)
-        validate.report_build(name, counts)
-        validate.run_all(name, frame, labels, cfg, feat_cfg)
-        if not args.no_coverage_cut:
-            frame = assemble.apply_coverage_cut(frame, feat_cfg)
-            validate.report_cut(name, counts["rows_kept"], len(frame), feat_cfg)
-        else:
-            print(f"\n{name}: --no-coverage-cut -- decision (c)'s cut NOT applied")
-        path = cfg.processed_dir / f"{cfg.station.id}_features_{name}.parquet"
-        assemble.write(frame, path)
-        print(f"\nwrote {len(frame):,} rows x {frame.shape[1]} cols -> {path}")
+    frame, counts = assemble.build(observed, forecasts, labels, cfg, feat_cfg)
+    validate.report_build(counts)
+    validate.run_all(frame, labels, cfg, feat_cfg)
+
+    validate.report_coverage_per_target(frame, feat_cfg)
+    validate.report_null_rates_per_target(frame, feat_cfg)
+
+    if not args.no_coverage_cut:
+        before = len(frame)
+        frame = assemble.apply_coverage_cut(frame, feat_cfg)
+        validate.report_cut(before, len(frame), feat_cfg)
+    else:
+        print("\n--no-coverage-cut -- decision (c)'s cut NOT applied")
+
+    path = cfg.processed_dir / f"{cfg.station.id}_features_hourly.parquet"
+    assemble.write(frame, path)
+    print(f"\nwrote {len(frame):,} rows x {frame.shape[1]} cols -> {path}")
 
     return 0
 
