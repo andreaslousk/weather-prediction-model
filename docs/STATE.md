@@ -12,18 +12,18 @@ feature tables build, but **stage 4 is NOT closed**: it stops after gate (c).
 No model, no backtest, no trading logic and no real-time path exists — by
 design.
 
-**Gate (c) is RESOLVED at ≥50% and applied. (a) and (b) remain UNRESOLVED.**
-That is the single most important thing to carry into the next session. The
+**Gates (c) and (a) are RESOLVED. (b) remains UNRESOLVED** and is the only one
+left. That is the single most important thing to carry into the next session. The
 forecast-availability question stage 4 surfaced is now **closed** — see
 [the forecast availability rule](#the-forecast-availability-rule--the-cycle-time-ambiguity-closed).
 
 > **Session 5 read the record here carefully first.** An earlier stage-4
 > attempt (PR #6, commit `3d3c3ff`) resolved all three gates in one pass and
 > was **reverted wholesale** by PR #7. Session 5 therefore built every part of
-> stage 4 that does not depend on a gate answer, took **(c) alone** through a
-> full gate — including an explicit reframing of its unit, challenged and
-> re-evidenced before it was accepted — and stopped there. (a) and (b) were not
-> evaluated at all, because both sit downstream of (c).
+> stage 4 that does not depend on a gate answer, then took **(c) and (a)
+> through separate gates in that order**, each with evidence, each stopping for
+> confirmation — (c)'s unit reframing was challenged and re-evidenced before it
+> was accepted. (b) is left open rather than folded in.
 
 **Session 4 was housekeeping, not a stage.** It formalized conventions that
 stages 1–3 had already converged on by repetition — PR title/body shape, the
@@ -579,30 +579,52 @@ METARs for KNYC in 2023-11 (median 60-minute cadence), which would defeat the
 "higher-resolution archive" premise behind (b). **Not re-verified this
 session** and it comes from reverted work — a lead to check, not a finding.
 
-## Open decisions — UNRESOLVED, for the modeling session
+## Open decisions — (b) only; (a) and (c) are CLOSED
 
-These are **not** recommendations awaiting implementation. They are genuinely
-open, they depend on modeling choices not yet made, and each trades something
-real. Do not resolve them silently in passing.
+(c) and (a) were resolved at gates in session 5, each against the model
+actually built, each stopping for confirmation. **(b) is genuinely open**, it
+depends on facts not yet established, and it trades something real. Do not
+resolve it silently in passing.
 
-### (a) Keep 2023 with low-coverage-day flags, vs narrow to 2024–2025
+### (a) RESOLVED — keep 2023, coverage as a feature, no sample weighting
 
-- Keeping 2023 preserves a third year of seasonal variation at 60.1% coverage.
-- Narrowing to 2024–2025 gives ~80% coverage and costs a full year of samples.
-- **Evidence to weigh:** missingness in 2023 is uniform across the UTC hour, so
-  its gaps cost sample size but do not bias the peak. That bears on the cost of
-  keeping 2023 — it does not settle it. It has to be weighed against how
-  sensitive the chosen model is to sample count vs per-day completeness, which
-  is not known until a model exists.
-- If 2023 is kept, the mechanism (per-day coverage flag as a feature, sample
-  weighting, or neither) is part of this decision, not a given.
-- Evaluate this against the model actually chosen. Do not treat the uniformity
-  fact alone as sufficient to land either way.
-- **Session 3 note, not a resolution:** labels now exist for 99.82% of days
-  regardless of how this lands — 2023 has a CLI label for all 365 days either
-  way. This is about **feature-side** coverage, so it doesn't answer (a); it
-  does mean the case for keeping 2023 no longer has to also justify label
-  availability, only feature quality.
+**Confirmed at the gate, session 5**, against the model actually built and the
+≥50% cut confirmed in (c) — not against the uniformity fact alone, which
+STATE.md warned was insufficient to land either way.
+
+- 2023 contributes **27.9% of rows / 29.2% of days** (21,515 / 966 keeping it,
+  against 15,516 / 684 narrowing).
+- **Every month gains days under KEEP and none loses** — 60–90 per month
+  against a narrowed 50–61.
+- **Retained 2023 rows measure nearly as good as 2024/25** once (c)'s cut has
+  run: mean coverage 0.84 vs 0.92/0.87, and its *median* (0.94) beats 2025's
+  (0.85); prev-day-max null 0.93% vs 0.81%/0.59%.
+- **Not a different forecast regime** — raw NBM daily-max MAE 1.71 °F in 2023
+  against 1.91/1.82, bias less negative (−0.18 vs −0.40/−0.34).
+- KEEP's label distribution is **closer to full climatology** than NARROW's:
+  mean 64.6 / sd 17.4 against 63.9 / 18.1, reference 64.2 / 17.1.
+
+**Mechanism — the part STATE.md said was not a given:** the **coverage
+feature**, `obs_coverage_24h`, already carried on every row. Not sample
+weighting: (c)'s cut has already removed the degraded rows, a continuous
+coverage column is strictly more expressive than a boolean flag or a fixed
+weight, and any weight function would be an invented constant of the same class
+rule 6 rejects elsewhere.
+
+**Costs accepted, and they are all one fact.** 2023-11 is wholly absent and
+2023-06/2023-12 retain 11 days each, so KEEP is seasonally uneven (Nov 60 vs
+May 89), 2023's own retained subset skews **+1.4 °F warm** against its full
+year, and freezing days fall from **3.5% to 2.6%** of the sample. In absolute
+terms the freezing tail is unchanged (**24 → 25 days**) — the dilution is a
+relative-weight effect, addressable by stratification at training time rather
+than by discarding a third of the data. All three costs trace to the gap that
+is decision (b)'s subject, which is why (a) landing this way makes (b) worth
+evaluating rather than moot.
+
+**Untested confound, named not resolved:** 2023's better NBM error may be a
+selection artifact — its retained days are the better-covered ones, and outages
+could correlate with weather. Settling it needs a matched-day comparison, not
+done here.
 
 ### (b) Whether to backfill 2023-11 from NCEI ISD
 

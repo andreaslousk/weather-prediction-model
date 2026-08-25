@@ -24,6 +24,21 @@ station:
   standard_utc_offset_hours: -5
 
 date_range:
+  # DECISION (a), RESOLVED AND CONFIRMED SESSION 5: keep 2023 rather than
+  # narrowing to 2024-2025. 2023 contributes 27.9% of rows and 29.2% of days,
+  # every month gains days under it and none loses, its retained rows measure
+  # nearly as good as 2024/25 after decision (c)'s cut (mean coverage 0.84 vs
+  # 0.92/0.87; its MEDIAN, 0.94, beats 2025's 0.85), and it is not a different
+  # forecast regime -- raw NBM daily-max MAE is 1.71 degF in 2023 against
+  # 1.91/1.82. The mechanism is the coverage FEATURE (`obs_coverage_24h`, on
+  # every row), not sample weighting: the cut already removed the degraded
+  # rows, and a weight function would be an invented constant.
+  #
+  # Known cost, accepted: 2023-11 is wholly absent and 2023-06/2023-12 retain
+  # 11 days each, so KEEP spans 60-90 days per month against a narrowed
+  # 50-61, and freezing days fall from 3.5% to 2.6% of the sample (though in
+  # ABSOLUTE terms they go 24 -> 25, so nothing is lost, only diluted). All
+  # three costs trace to the same gap, which is decision (b)'s subject.
   start: 2023-01-01     # inclusive
   end: 2025-12-31       # inclusive; last 3 full calendar years
   # Archive lags real time by ~18-36h. A month whose end falls inside this
