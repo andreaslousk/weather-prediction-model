@@ -49,6 +49,7 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 from wx.config import load_config  # noqa: E402
 from wx.dayboundary import local_standard_index  # noqa: E402
 from wx.forecast.config import load_forecast_config  # noqa: E402
+from wx.features.config import load_features_config  # noqa: E402
 from wx.label.config import load_label_config  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "inspect_out"
@@ -215,6 +216,14 @@ def _observed_daily_max(cfg, min_bins: int = 40) -> pd.DataFrame | None:
         .agg(observed_max=("t", "max"), n_bins=("t", "size"))
     )
     return daily[daily.n_bins >= min_bins]
+
+
+def _features(cfg, model: str) -> pd.DataFrame | None:
+    """A stage 4 feature table. Read only, processed layer, same as the rest."""
+    path = cfg.processed_dir / f"{cfg.station.id}_features_{model}.parquet"
+    if not path.exists():
+        return None
+    return pd.read_parquet(path)
 
 
 # --------------------------------------------------------------------------
@@ -546,6 +555,110 @@ def label_bias_lead(cfg, style: Style, **_):
     _title(ax, "Re-measured against the real CLI label",
            f"pooled bias {pooled_bias:+.2f} °F (was {PRIOR_POOLED_BIAS:+.2f}), "
            f"pooled MAE {pooled_mae:.2f} °F (was {PRIOR_POOLED_MAE:.2f}) · comparison only",
+           style)
+    fig.tight_layout()
+    return fig
+
+
+# --------------------------------------------------------------------------
+# Stage 4 -- the feature tables. CLAUDE.md rule 10: each stage adds views for
+# what it produced, or this tool drifts away from the stages it inspects.
+# --------------------------------------------------------------------------
+@view("feature_coverage", "stage 4: observation coverage per row — the evidence for open decision (c)")
+def feature_coverage(cfg, style: Style):
+    tables = {m: _features(cfg, m) for m in ("day_before", "day_of")}
+    if all(v is None for v in tables.values()):
+        return None
+    fcfg = load_features_config()
+    fig, axes = _figure(style, 1, 2, figsize=(13, 5))
+
+    ax = axes[0]
+    for (name, frame), colour in zip(tables.items(), (style.series_1, style.series_2)):
+        if frame is None:
+            continue
+        ax.hist(frame["obs_coverage_24h"], bins=25, alpha=0.62, color=colour,
+                label=f"{name} ({len(frame):,} rows)")
+    ax.set_xlabel("share of the trailing 24h of bins the row may see that carry a temperature")
+    ax.set_ylabel("rows")
+    _legend(ax, style, loc="upper left")
+    _title(ax, "What each row actually gets to see",
+           "measured on every row · NO cut applied — decision (c) is unresolved", style)
+
+    ax = axes[1]
+    candidates = np.arange(0.0, 1.001, 0.05)
+    for (name, frame), colour in zip(tables.items(), (style.series_1, style.series_2)):
+        if frame is None:
+            continue
+        kept = [(frame["obs_coverage_24h"] >= c).mean() for c in candidates]
+        ax.plot(candidates, kept, color=colour, linewidth=2.2, label=name)
+    for mark in (0.50, 0.65, 0.75):
+        ax.axvline(mark, color=style.muted, linewidth=0.9, linestyle=":")
+        ax.text(mark, 1.02, f"{mark:.0%}", color=style.muted, fontsize=8, ha="center")
+    ax.set_xlabel("candidate minimum coverage")
+    ax.set_ylabel("share of rows retained")
+    ax.set_ylim(0, 1.08)
+    _legend(ax, style, loc="lower left")
+    state = ("CONFIGURED: >= {:.0%}".format(fcfg.min_window_coverage_frac)
+             if fcfg.coverage_cut_is_resolved else "decision (c) UNRESOLVED — nothing is cut")
+    _title(ax, "What a threshold would cost", state, style)
+    fig.tight_layout()
+    return fig
+
+
+@view("feature_freshness", "stage 4: forecast age through the day — txn freezes, rest-of-day tmp does not")
+def feature_freshness(cfg, style: Style):
+    frame = _features(cfg, "day_of")
+    if frame is None:
+        return None
+    by_hour = frame.groupby("cutoff_hour_lst").agg(
+        txn_age=("fcst_age_h", "median"), rest_age=("fcst_rest_age_h", "median"),
+        rest_have=("fcst_tmp_rest_max_f", lambda s: s.notna().mean()))
+    fig, (ax, ax2) = _figure(style, 1, 2, figsize=(14, 5))
+    ax.plot(by_hour.index, by_hour["txn_age"], color=style.series_1, linewidth=2.2,
+            marker="o", markersize=3.5, label="daily-max `txn` forecast")
+    ax.plot(by_hour.index, by_hour["rest_age"], color=style.series_2, linewidth=2.2,
+            marker="o", markersize=3.5, label="rest-of-day `tmp` max")
+    ax.set_xlabel("cutoff hour, local standard time")
+    ax.set_ylabel("median age of the run in hand (h)")
+    ax.set_xticks(range(0, 24, 3))
+    _legend(ax, style, loc="upper left")
+    _title(ax, "The day-of model's forecast goes stale — unless it uses `tmp`",
+           "NBS stops issuing a `txn` max for day D after the 07Z run (2 AM local standard)", style)
+
+    ax2.plot(by_hour.index, by_hour["rest_have"], color=style.series_2, linewidth=2.2,
+             marker="o", markersize=3.5)
+    ax2.set_xlabel("cutoff hour, local standard time")
+    ax2.set_ylabel("share of rows with a rest-of-day forecast")
+    ax2.set_ylim(0, 1.05)
+    ax2.set_xticks(range(0, 24, 3))
+    _title(ax2, "…and by late evening no day is left to forecast",
+           "absent by construction once no forecast hour of day D is still ahead", style)
+    fig.tight_layout()
+    return fig
+
+
+@view("feature_information", "stage 4: how much of the day's high is still unknown, hour by hour")
+def feature_information(cfg, style: Style):
+    frame = _features(cfg, "day_of")
+    if frame is None:
+        return None
+    d = frame.dropna(subset=["day_tmpf_max_so_far"]).copy()
+    d["gap"] = d["tmax_f"] - d["day_tmpf_max_so_far"]
+    by_hour = d.groupby("cutoff_hour_lst")["gap"].agg(
+        median="median", p75=lambda s: s.quantile(0.75), p95=lambda s: s.quantile(0.95))
+    fig, ax = _figure(style, figsize=(9.5, 5.4))
+    ax.fill_between(by_hour.index, 0, by_hour["p95"], color=style.seq[1], alpha=0.55,
+                    label="95th percentile")
+    ax.fill_between(by_hour.index, 0, by_hour["p75"], color=style.seq[3], alpha=0.75,
+                    label="75th percentile")
+    ax.plot(by_hour.index, by_hour["median"], color=style.ink, linewidth=2.2, label="median")
+    ax.axhline(0, color=style.axis, linewidth=1.0)
+    ax.set_xlabel("cutoff hour, local standard time")
+    ax.set_ylabel("°F of the official high still to come")
+    ax.set_xticks(range(0, 24, 3))
+    _legend(ax, style, loc="upper right")
+    _title(ax, "What the day-of model still has to predict",
+           "CLI label minus the running observed max — the label is CLI, the running max is a feature",
            style)
     fig.tight_layout()
     return fig

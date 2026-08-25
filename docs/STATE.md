@@ -1,14 +1,26 @@
 # Project state — start here
 
-Written at the close of **session 4 (housekeeping — CLAUDE.md conventions)**,
-2026-08-24, so the next session can start cold. If you read one thing first,
-read [the hard downstream rule](#the-hard-downstream-rule); if you read two,
-read [the no-reanalysis rule](#the-no-reanalysis-rule); if you read three,
-read [what stage 3 produced](#what-stage-3-produced) — the label series the
-hard downstream rule pointed at now actually exists.
+Written at the close of **session 5 (stage 4 — feature engineering, gates
+still open)**, 2026-08-25, so the next session can start cold. If you read one
+thing first, read [the hard downstream rule](#the-hard-downstream-rule); if you
+read two, read [the no-reanalysis rule](#the-no-reanalysis-rule); if you read
+three, read [what stage 4 produced](#what-stage-4-produced) — and the gate
+proposal sitting unconfirmed at the end of it.
 
-Stages 1, 2 and 3 are **complete**. No modeling, no features, no trading
-logic, and no real-time path exists yet — by design, not omission.
+Stages 1, 2 and 3 are **complete**. Stage 4's code is complete and its two
+feature tables build, but **stage 4 is NOT closed**: it stops at gate (c). No
+model, no backtest, no trading logic and no real-time path exists — by design.
+
+**The three open decisions (a), (b) and (c) remain UNRESOLVED.** This is the
+single most important thing to carry into the next session.
+
+> **Session 5 read the record here carefully first.** An earlier stage-4
+> attempt (PR #6, commit `3d3c3ff`) resolved all three gates in one pass and
+> was **reverted wholesale** by PR #7. Session 5 therefore built every part of
+> stage 4 that does not depend on a gate answer, stated the (c) proposal with
+> its evidence, and **stopped there** — CLAUDE.md rule 11: do not proceed past
+> a gate on the assumption approval will come later. (a) and (b) were not
+> evaluated at all, because both sit downstream of (c).
 
 **Session 4 was housekeeping, not a stage.** It formalized conventions that
 stages 1–3 had already converged on by repetition — PR title/body shape, the
@@ -16,13 +28,6 @@ gate-response shape, a "confirmed vs. assumed" claim-tagging convention, and a
 clarification that a raw path added at a new location (never a rule-5
 violation) differs from editing an existing raw file in place. Changes are in
 CLAUDE.md §5, §10, §11. No code, data, or (a)/(b)/(c) touched.
-
-**The three open decisions (a), (b) and (c) remain UNRESOLVED.** Sessions 2
-and 3 did not touch them and deliberately did not resolve any of them in
-passing. Session 3 did surface one fact that bears on how (a) should
-eventually be weighed — see
-[label_extraction.md's note on the open decisions](label_extraction.md#bearing-on-the-open-decisions--still-unresolved)
-— but the decision itself is untouched.
 
 ---
 
@@ -410,6 +415,144 @@ look whenever seasonal bias correction is actually designed. Full tables:
 
 Full detail: [label_extraction.md](label_extraction.md).
 
+## What stage 4 produced
+
+Two causal feature tables over stages 1–3, both predicting **the same
+quantity**: local-standard day D's official CLI daily maximum. CLAUDE.md rule 1
+— the running observed max is a feature in both, never a target and never a
+truncation bound. Full detail:
+[feature_engineering.md](feature_engineering.md).
+
+| | day-before | day-of |
+|---|---|---|
+| Runs during | local-standard day **D−1** | local-standard day **D** |
+| Update trigger | **event-driven** — a stage-1 bin closes, or an NBM run is issued | **hourly clock** from local-standard midnight |
+| Rows | **43,121** × 50 | **26,255** × 51 |
+| Mean per-row coverage | 86.0% | 73.9% |
+
+`data/processed/KNYC_features_{day_before,day_of}.parquet`. The build fetches
+nothing — it replays the processed layer, so it is `--no-fetch` by
+construction.
+
+### The causality boundary — one implementation
+
+`src/wx/features/availability.py`. Two boundaries, and conflating them is the
+classic leak:
+
+- **A stage-1 bin is not readable until it has closed.** The bin stamped 14:00
+  covers `[14:00, 14:30)`, so a row whose cutoff is 14:00 may read bins stamped
+  up to **13:30**. `features.observation_lag_bins` cannot be set below 1 —
+  a lag of 0 leaks half an hour of the future into every row and still produces
+  a table that looks entirely plausible.
+- **Forecasts are filtered on `issue_time`, never `target_time`.** A forecast's
+  target is by construction in the future of its issue, which is exactly why
+  filtering on the wrong one hands the model the answer.
+
+Archive lag is deliberately **not** modelled: an observation exists once its
+bin closes and a forecast exists once its cycle is issued. These are training
+sources with no real-time path (rule 10), so there is no live feed whose
+latency the cutoffs would have to match.
+
+### Structural finding — NBM's daily max stops refreshing at 2 AM
+
+**Verified this session.** NBS's `txn` maximum for local day D is available
+only at leads 17, 23, 29 … 71h, so the last run carrying one is **07Z on D —
+2:00 AM local standard time**. Every day-of cutoff after that holds a *frozen*
+daily-max forecast, 21h stale by late evening (median age at cutoff 10.0h).
+NBE does not help: it also starts at lead 17h.
+
+The day-of model would therefore have had no forecast input that updates during
+the day. The fix uses the same product and the same stage-2 columns — no new
+source, no union: **`fcst_tmp_rest_max_f`**, the max forecast `tmp` over the
+part of day D still ahead of the cutoff, from the freshest run available then.
+Median run age 4.0h against `txn`'s 10.0h. It is a different quantity from
+`txn` (a max of 3-hourly point forecasts under-samples a true daily max), so it
+is carried *alongside*, not instead.
+
+`features.forecast_model: NBS` alone, per rule 8: NBE begins at lead 17h and so
+would be structurally absent on every day-of cutoff after mid-morning. NBE
+stays an **anticipated widening** for a longer-horizon model, not a rejection.
+
+### Verified this session
+
+- **Causality asserted every build**, and additionally hand-checked: for the
+  day-of row of 2024-07-18 at 2:00 PM local standard, 28 bins are visible,
+  their hand-computed max is 86.0 °F, the table says 86.0 °F, and the first
+  hidden bin (85.0 °F) is not incorporated.
+- **Handoff**: all 1,093 hour-0 day-of rows carry `day_bins_so_far == 0` and a
+  null running max — they know nothing of their own day.
+- **Monotone information**: the day-of running max decreases within a day on
+  **0 of 1,094 days**.
+- **Label provenance**: `tmax_f` equals the CLI label on 100% of rows in both
+  tables; the build fails if the label column is ever *identical* to
+  `day_tmpf_max_so_far`, `obs_tmpf_max_24h` or `fcst_txn_f`.
+- **Stages 1–3 unchanged**: all three rebuild from cache to identical counts
+  (52,534 bins / 201,445 forecast rows / 1,094 labels) after the `features:`
+  config block was appended.
+
+### The truncation-bound caveat, re-measured — this corrects a number above
+
+[The hard downstream rule](#the-hard-downstream-rule) cites a prior measurement
+that a plain running max exceeded the official high on **1.1% of days, worst
++4.4 °C**. Re-measured on this project's own series (780 well-formed days):
+
+- The running max exceeds the label on **31.4%** of days — far more often.
+- But **232 of the 245 exceedances are exactly +1 °F**: stage 1's `tmpf_max`
+  is a max of 1-minute readings and CLI is a whole-degree official value, so a
+  systematic +1 °F offset is the normal case, not a defect.
+- The hazardous tail matches the prior figure closely: **≥2 °F on 1.67%**,
+  **≥4 °F on 0.38%**, worst **+19 °F**.
+
+Conclusion unchanged and reinforced. Nothing was built toward truncation.
+
+### Gate (c) — PROPOSED, NOT CONFIRMED, NOT APPLIED
+
+`features.min_window_coverage_frac` is **`null`**, and the config loader
+*raises* rather than defaulting, so it cannot be resolved by accident. Both
+tables are built with **no cut applied**; every row carries
+`obs_coverage_24h` measured instead.
+
+> **Proposal:** define coverage as the share of the **trailing 24 hours of
+> bins a row is allowed to see** that carry a temperature — one rule, both
+> models, strictly backward-looking — and set the minimum to **≥ 50%**.
+
+Why that window: a per-day rule cannot be applied causally to the day-of model.
+Filtering a 9:00 AM row on how well-covered the whole day *turned out* selects
+training rows using post-cutoff information — no temperature leaks, but the
+model is trained on a population it cannot identify at prediction time.
+
+Why 50%: below it, `prev_day_tmpf_max` is null on 34.9% (1–25% band) and 18.4%
+(25–50% band) of rows, against **2.1%** just above; above 50% the null curve is
+flat, so a tighter cut buys nothing measurable. Independently, on stage 1's
+day-level series the observed max's fidelity to CLI collapses below about half
+a day of bins (mean error −8.67 °F at 1–12 bins, −2.70 at 13–24, −1.12 at
+25–30, −0.12 at 31–36 and flat after).
+
+| threshold | day-before rows | day-of rows | day-of target days (2023 / 2024 / 2025) |
+|---|---|---|---|
+| no cut | 43,121 (100%) | 26,255 (100%) | 365 / 366 / 363 |
+| **≥ 50%** | **40,496 (93.9%)** | **21,539 (82.0%)** | **282 / 341 / 344** |
+| ≥ 65% | 35,458 (82.2%) | 18,212 (69.4%) | 246 / 328 / 336 |
+| ≥ 75% | 33,880 (78.6%) | 17,115 (65.2%) | 243 / 326 / 332 |
+
+**The trade-off:** ≥50% is the looser end and leaves noisy-but-present rows in.
+The counter is that coverage is on every row, so a model that proves sensitive
+can tighten at training time without a rebuild. At every candidate the only
+month that empties is **2023-11** — the month missing from the 1-minute archive
+entirely, which is decision (b). No other month drops below 5 retained days, so
+the seasonal mix survives.
+
+**Stage 2's ≥40/48 cut was not used and is not this number** (rule 12).
+
+### A pointer for gate (b), carried in UNVERIFIED
+
+The reverted stage-4 attempt (`3d3c3ff`) claimed NCEI ISD holds only hourly
+METARs for KNYC in 2023-11 (median 60-minute cadence), which would defeat the
+"higher-resolution archive" premise behind (b). **That claim was not
+re-verified this session** and comes from reverted work — treat it as a lead to
+check, not a finding. (b) requires establishing what ISD actually has before
+any proposal is made.
+
 ## Open decisions — UNRESOLVED, for the modeling session
 
 These are **not** recommendations awaiting implementation. They are genuinely
@@ -462,8 +605,9 @@ real. Do not resolve them silently in passing.
 
 ## Scope boundary
 
-Sessions 1, 2 and 3 were data extraction only, and stayed there. Not built,
-deliberately: features, model, backtest, trading logic, live/real-time feed.
+Sessions 1, 2 and 3 were data extraction only, and stayed there. Session 5
+added stage 4's feature layer and stopped at gate (c). Not built, deliberately:
+the coverage cut itself, model, backtest, trading logic, live/real-time feed.
 
 All three archives are **training sources only**. The IEM 1-minute archive
 lags 18–36h; the NBM archive is likewise historical; the CLI archive is
