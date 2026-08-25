@@ -2,8 +2,7 @@
 
 Intraday daily-high-temperature model for Central Park (KNYC).
 
-**Current stage: data extraction and feature engineering** — no model, backtest,
-trading logic, or live feed.
+**Current stage: data extraction only** — no modeling, features, or live feed.
 
 - [docs/STATE.md](docs/STATE.md) — **start here**: what exists, verified
   behaviors, open decisions, and the downstream label rule.
