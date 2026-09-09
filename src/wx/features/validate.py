@@ -31,6 +31,8 @@ def report_build(counts: dict) -> None:
     print(f"    no observation visible yet        : {counts['no_observation']:,}")
     for name in TARGETS:
         print(f"    no forecast for the {name:<8} day : {counts[f'no_forecast_{name}']:,}")
+    print(f"  dropped for having no CLI label on EITHER target day (trains nothing): "
+          f"{counts['no_label_either_target']:,}")
     print("  labelled rows per target (a row missing ONE label is kept -- it is still")
     print("  a valid example for the other target):")
     for name in TARGETS:
@@ -133,6 +135,23 @@ def assert_labels_are_cli(rows: pd.DataFrame, labels: pd.DataFrame) -> None:
                 )
 
 
+def assert_every_row_trains_something(rows: pd.DataFrame) -> None:
+    """No row may carry a null for BOTH labels -- it would train neither target.
+
+    `assemble.build` drops these, but the invariant is re-checked on the
+    finished frame rather than trusted from the construction (same reason as
+    the causality asserts): a row that trains nothing is not a training row,
+    and one slipping through means every downstream consumer has to remember
+    to filter it.
+    """
+    both_null = rows["tmax_f_today"].isna() & rows["tmax_f_tomorrow"].isna()
+    if both_null.any():
+        raise AssertionError(
+            f"{both_null.sum():,} rows have neither tmax_f_today nor tmax_f_tomorrow. "
+            "A row missing one label is fine; missing both trains nothing."
+        )
+
+
 def report_causality(findings: dict) -> None:
     print("\ncausality assertions PASSED, checked SEPARATELY FOR EACH TARGET")
     for name, f in findings.items():
@@ -209,6 +228,7 @@ def run_all(rows: pd.DataFrame, labels: pd.DataFrame, cfg: Config,
     assert_no_leakage(rows, cfg, fcfg)
     findings = assert_causal_per_target(rows, cfg)
     assert_labels_are_cli(rows, labels)
+    assert_every_row_trains_something(rows)
     report_causality(findings)
     report_forecast(rows, fcfg)
 

@@ -84,6 +84,15 @@ def build(observed_series: pd.DataFrame, forecasts: pd.DataFrame, labels: pd.Dat
     counts["no_observation"] = int(rows["obs_bin"].isna().sum())
     kept = rows[usable].copy()
 
+    # A row missing ONE label is kept (still trains the other target); a row
+    # missing BOTH trains nothing and is dropped -- it happens when both target
+    # days are absent from the CLI table, e.g. a run of consecutive missing
+    # days. Dropped here rather than left for every downstream consumer to
+    # remember to filter; the count is reported (CLAUDE.md rule 7).
+    both_unlabelled = kept["tmax_f_today"].isna() & kept["tmax_f_tomorrow"].isna()
+    counts["no_label_either_target"] = int(both_unlabelled.sum())
+    kept = kept[~both_unlabelled].copy()
+
     for name in TARGETS:
         counts[f"labelled_{name}"] = int(kept[f"tmax_f_{name}"].notna().sum())
     counts["rows_kept"] = len(kept)

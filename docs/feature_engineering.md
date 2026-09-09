@@ -34,9 +34,10 @@ truncation bound.
 | | |
 |---|---|
 | Rows built | 26,304 hourly cutoffs |
-| Rows delivered | **21,563 × 68** |
+| Rows delivered | **21,539 × 68** |
 | Usable for both targets | 21,491 |
 | Usable for one target only | 24 (`today`) / 24 (`tomorrow`) |
+| Dropped for no label on **either** target | 24 (stage 4b — see below) |
 
 **No row is filtered by hour.** An early-morning row is a legitimate input for
 both targets: trailing observations and an issued forecast are informative
@@ -97,7 +98,7 @@ target is asserted separately on every build against its own day:
 
 | | `today` | `tomorrow` |
 |---|---|---|
-| Cutoff before the target day ends | 21,563 / 21,563 | 21,563 / 21,563 |
+| Cutoff before the target day ends | 21,539 / 21,539 | 21,539 / 21,539 |
 | Cutoff sits … before that day ends | 1–24h | 25–48h |
 | Rows that can read **any** observation of the target day | 20,684 | **0** |
 | Forecasts all issued before the cutoff | yes | yes |
@@ -161,7 +162,7 @@ remains an **anticipated widening** for a longer-horizon model, not a rejection.
 
 ## Output schema
 
-`data/processed/KNYC_features_hourly.parquet` — 21,563 × 68.
+`data/processed/KNYC_features_hourly.parquet` — 21,539 × 68.
 
 | Group | Columns |
 |---|---|
@@ -180,8 +181,12 @@ targets' very different lead structure is visible in the table rather than
 implied by it.
 
 A row missing **one** label is kept: it is still a valid example for the other
-target, and dropping it would discard good rows. Per-target usable counts are
-reported on every build (rule 7 — report, do not silently remove).
+target, and dropping it would discard good rows. A row missing **both** labels
+trains nothing and **is** dropped — 24 such rows, all on 2025-06-02, whose
+`today` and `tomorrow` days are the two consecutive days absent from CLI
+(stage 3). This drop was added in stage 4b; `build()` reports the count and
+`validate.assert_every_row_trains_something` re-checks the invariant on the
+finished frame (rule 7 — report, do not silently remove).
 
 ## Gate (c) — minimum per-row coverage — RESOLVED at ≥50%
 
@@ -372,6 +377,67 @@ used as a truncation bound anywhere in this stage.
   comparable difficulty measure. The left panel deliberately shows `today`
   only — the running max is of the row's own day, so "how much is still to
   come" is a question that only exists for the target that day *is*.
+
+Stage 4b added two more, deliberately minimal:
+
+- **`feature_summary_stats`** — one table: null% · mean · std · min/p25/p50/p75/max ·
+  Spearman ρ vs both CLI labels, for every engineered feature. Carries the
+  per-feature quality view and an early features-vs-label signal screen in one
+  artifact.
+- **`feature_nulls`** — a month × feature null-rate heatmap for the 20 features
+  that ever null. Null rate **over time** is the one thing the table cannot
+  show; a solid horizontal band on a feature that should be dense is a
+  gap-staleness regression.
+
+An earlier draft also built `feature_distributions` (a histogram per feature)
+and `feature_label_signal` (a ρ bar chart + binned-mean panels); both were
+dropped for volume at review — their content is in the table. Recorded in
+[STATE.md](STATE.md#inspection-views-added--two-deliberately-minimal).
+
+## Stage 4b — feature-table validation
+
+Stage 4b added a standing test suite ([tests/](../tests/), `pytest`) that
+codifies what stage 4 verified by hand, plus the two inspection views above.
+It changed the build in exactly one way: **`assemble.build` now drops a row
+that has no CLI label on either target** (24 rows, all 2025-06-02 — see the
+shape table above). Everything else is a check, not a change.
+
+### The trailing-window null gradient is expected, not a defect
+
+`obs_tmpf_{max,mean,trend}_{1,3,6,12,24}h` null on **13.1 / 9.2 / 5.3 / 0.1 /
+0.0 %** of delivered rows — monotone with the window. Mechanism, from
+[observed.py](../src/wx/features/observed.py): each is a
+`rolling("{N}h", closed="right", min_periods=1)` over the **complete** 30-minute
+grid, so it is null only when *every* bin in the window is absent. An `N`-hour
+window is `2N` bins (2 → 6 → 12 → 24 → 48). Post-(c)-cut a row has ≥24 of its
+trailing 48 bins, but those can cluster in the older half, leaving the most
+recent one or two empty — so a short window nulls far more often. `trend_Nh` is
+`obs_tmpf_f − mean_Nh` and inherits the mean's null. Nothing is filled
+(rule 7). Confirmed by recompute: `obs_tmpf_max_1h` is null on 99.9 % of the
+rows whose two most-recent grid bins are both absent, and `_24h` never nulls
+because no row has all 48 absent.
+
+The suite covers the five areas the stage-4b kickoff scoped:
+
+- **`test_causality_bruteforce`** — per target, recompute `obs_bins_24h`,
+  `obs_tmpf_max_24h`, `day_tmpf_max_so_far`, `prev_day_tmpf_max` straight from
+  stage 1/2/3 with plain pandas on a 500-row sample and diff against the
+  pipeline; assert no observation or forecast timestamp ≥ cutoff, the
+  previous-completed-cycle rule holds, and `tomorrow` is blind to its own day.
+- **`test_gap_staleness`** — synthetic series with deliberate multi-day holes:
+  a truly-empty trailing window reports empty, never inherits a stale summary;
+  the running max survives one empty trailing bin; the grid-completeness
+  assertion is live.
+- **`test_coverage_regression`** — the (c) null-rate knee sits at 50%, the cut
+  is hour-neutral (|skew| < 3%) and target-independent; `obs_coverage_24h`
+  equals its bin count over 48; the delivered table clears the cut.
+- **`test_schema`** — unique `(local_day, hour_lst)` key, every hour present
+  pre-cut, targets are day / day+1, no row missing both labels, delivered
+  shape.
+- **`test_idempotency`** — `build()` deterministic, a fresh build equals the
+  on-disk table, `--no-fetch` round-trips network-free, coverage cut a pure
+  filter, `--no-coverage-cut` superset filters to the cut, build script
+  round-trips.
 
 ### One note on dtype provenance
 
