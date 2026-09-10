@@ -49,6 +49,7 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 from wx.config import load_config  # noqa: E402
 from wx.dayboundary import local_standard_index  # noqa: E402
 from wx.forecast.config import load_forecast_config  # noqa: E402
+from wx.features.assemble import KEY_COLUMNS, LABEL_COLUMNS  # noqa: E402
 from wx.features.config import load_features_config  # noqa: E402
 from wx.label.config import load_label_config  # noqa: E402
 
@@ -676,6 +677,154 @@ def feature_information(cfg, style: Style):
     _title(ax2, "…and `tomorrow` is the harder problem all day",
            "raw forecast error, comparison only — neither series is corrected", style)
     fig.tight_layout()
+    return fig
+
+
+# --------------------------------------------------------------------------
+# Stage 4b -- feature validation. Two artifacts, deliberately minimal:
+#   feature_summary_stats -- one table: null%, moments, quartiles and Spearman
+#     rho vs both CLI labels, for every engineered feature (quality + an early
+#     features-vs-label signal screen in one place).
+#   feature_nulls -- the one thing the table cannot show: null rate OVER TIME,
+#     as a gap-staleness regression tripwire.
+# (An earlier draft also had feature_distributions and feature_label_signal;
+# dropped for volume -- their content is in the table. See docs/STATE.md.)
+# CLAUDE.md rule 10: the stage that produced the check adds its views.
+# --------------------------------------------------------------------------
+def _feature_groups(frame: pd.DataFrame):
+    """Split the feature table's columns into (numeric, datetime) features.
+
+    Keys and labels are excluded -- those are not engineered features. Both
+    label columns are kept aside as the signal-check targets.
+    """
+    features = [c for c in frame.columns if c not in KEY_COLUMNS + LABEL_COLUMNS]
+    numeric, datetime = [], []
+    for c in features:
+        if pd.api.types.is_datetime64_any_dtype(frame[c]):
+            datetime.append(c)
+        elif pd.api.types.is_numeric_dtype(frame[c]):
+            numeric.append(c)
+    return sorted(numeric), sorted(datetime)
+
+
+def _as_float(series: pd.Series) -> pd.Series:
+    return pd.to_numeric(series, errors="coerce").astype("float64")
+
+
+def _spearman_vs_labels(frame: pd.DataFrame, numeric: list[str]) -> pd.DataFrame:
+    """Spearman rho of each numeric feature against each CLI label.
+
+    Rank correlation, not Pearson: it is monotonic-not-linear robust and this
+    is only a "does this column carry any signal" screen, not a model.
+    """
+    out = {}
+    for target in ("tmax_f_today", "tmax_f_tomorrow"):
+        lab = _as_float(frame[target])
+        out[target] = {
+            c: _as_float(frame[c]).corr(lab, method="spearman") for c in numeric
+        }
+    return pd.DataFrame(out)
+
+
+@view("feature_nulls", "stage 4b: feature null rate by month — the gap-staleness regression tripwire")
+def feature_nulls(cfg, style: Style):
+    """The one thing feature_summary_stats' null% column cannot show: null rate
+    OVER TIME. A solid horizontal band on a feature that should be dense is a
+    gap-staleness regression (docs/feature_engineering.md, defect 1)."""
+    frame = _features(cfg)
+    if frame is None:
+        return None
+    numeric, datetime = _feature_groups(frame)
+    null_rate = frame[numeric + datetime].isna().mean()
+    ever_null = null_rate[null_rate > 0].sort_values(ascending=False).index.tolist()
+    if not ever_null:
+        return None
+
+    month = frame["local_day"].dt.to_period("M").astype(str)
+    grid = frame[ever_null].isna().groupby(month).mean().T * 100
+
+    fig, ax = _figure(style, figsize=(13, max(4, len(ever_null) * 0.34 + 1.6)))
+    im = ax.imshow(grid.to_numpy(), aspect="auto", cmap=style.seq_cmap,
+                   vmin=0, vmax=max(1.0, float(grid.to_numpy().max())))
+    ax.grid(False)
+    ax.set_yticks(range(len(grid.index)))
+    ax.set_yticklabels(grid.index, fontsize=8)
+    ax.set_xticks(range(len(grid.columns)))
+    ax.set_xticklabels([c if c[5:7] in ("01", "07") else "" for c in grid.columns], fontsize=8)
+    ax.set_xlabel("local-standard month of the row")
+    ax.set_ylabel(f"engineered feature (only the {len(ever_null)} that ever null)")
+    cbar = fig.colorbar(im, ax=ax, pad=0.02)
+    cbar.set_label("% of that month's delivered rows where the feature is null",
+                   color=style.ink_secondary, fontsize=9)
+    cbar.ax.tick_params(colors=style.muted, labelsize=8, length=0)
+    cbar.outline.set_visible(False)
+    _title(ax, "Feature null rate by month",
+           f"{cfg.station.id} · delivered table · a solid horizontal band on a feature "
+           "that should be dense is a gap-staleness regression", style)
+    fig.tight_layout()
+    return fig
+
+
+@view("feature_summary_stats", "stage 4b: summary-statistics table for every engineered feature")
+def feature_summary_stats(cfg, style: Style):
+    frame = _features(cfg)
+    if frame is None:
+        return None
+    numeric, datetime = _feature_groups(frame)
+    rho = _spearman_vs_labels(frame, numeric)
+
+    rows = []
+    for col in numeric:
+        s = _as_float(frame[col])
+        d = s.dropna()
+        rows.append([
+            col, f"{100 * (1 - len(d) / len(frame)):.1f}",
+            f"{d.mean():.2f}" if len(d) else "—",
+            f"{d.std():.2f}" if len(d) else "—",
+            f"{d.min():.2f}" if len(d) else "—",
+            f"{d.quantile(.25):.2f}" if len(d) else "—",
+            f"{d.median():.2f}" if len(d) else "—",
+            f"{d.quantile(.75):.2f}" if len(d) else "—",
+            f"{d.max():.2f}" if len(d) else "—",
+            f"{rho.loc[col, 'tmax_f_today']:+.2f}",
+            f"{rho.loc[col, 'tmax_f_tomorrow']:+.2f}",
+        ])
+    for col in datetime:
+        d = frame[col].dropna()
+        span = f"{d.min():%Y-%m} → {d.max():%Y-%m}" if len(d) else "—"
+        rows.append([col, f"{100 * (1 - len(d) / len(frame)):.1f}",
+                     span, "", "", "", "", "", "", "", ""])
+
+    headers = ["feature", "null%", "mean", "std", "min", "p25", "p50", "p75", "max",
+               "ρ today", "ρ tmrw"]
+    col_widths = [0.24, 0.06] + [0.085] * 9
+
+    fig = plt.figure(figsize=(15, max(6, len(rows) * 0.32 + 1.6)))
+    fig.patch.set_facecolor(style.surface)
+    ax = fig.add_axes((0.01, 0.01, 0.98, 0.93))
+    ax.axis("off")
+    table = ax.table(cellText=rows, colLabels=headers, colWidths=col_widths,
+                     loc="upper center", cellLoc="right", bbox=[0, 0, 1, 1])
+    table.auto_set_font_size(False)
+    table.set_fontsize(7.5)
+    datetime_first_row = len(numeric) + 1  # +1 for the header row
+    for (r, c), cell in table.get_celld().items():
+        cell.set_edgecolor(style.grid)
+        cell.set_facecolor(style.surface)
+        cell.get_text().set_color(style.ink if r == 0 else style.ink_secondary)
+        if r == 0:
+            cell.get_text().set_fontweight("600")
+        if c == 0 or (r >= datetime_first_row and c == 2):
+            cell.get_text().set_ha("left")
+        if r >= datetime_first_row and c == 2:
+            cell.get_text().set_clip_on(False)
+
+    fig.suptitle(f"Summary statistics — all {len(numeric) + len(datetime)} engineered features",
+                 color=style.ink, fontsize=13, fontweight="600", x=0.01, y=0.99, ha="left")
+    fig.text(0.01, 0.965,
+             f"{cfg.station.id} · delivered table · {len(frame):,} rows · datetime features show "
+             "their span, not moments · ρ is Spearman vs the CLI label",
+             color=style.ink_secondary, fontsize=9.5, ha="left", va="top")
     return fig
 
 

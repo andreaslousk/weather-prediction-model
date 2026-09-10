@@ -1,14 +1,15 @@
 # Project state — start here
 
-Written at the close of **session 5 (stage 4 — feature engineering; (a), (b)
-and (c) all resolved)**, 2026-08-25, so the next session can start cold. If you read one
-thing first, read [the hard downstream rule](#the-hard-downstream-rule); if you
-read two, read [the no-reanalysis rule](#the-no-reanalysis-rule); if you read
-three, read [what stage 4 produced](#what-stage-4-produced) — and the gate
-proposal sitting unconfirmed at the end of it.
+Written at the close of **session 6 (stage 4b — feature-table validation:
+test suite + inspection views; one gated build change)**, 2026-09-09, so the
+next session can start cold. If you read one thing first, read
+[the hard downstream rule](#the-hard-downstream-rule); if you read two, read
+[the no-reanalysis rule](#the-no-reanalysis-rule); if you read three, read
+[what stage 4 produced](#what-stage-4-produced) and
+[what stage 4b produced](#what-stage-4b-produced).
 
-Stages 1, 2, 3 and 4 are **complete**. No model, no backtest, no trading logic
-and no real-time path exists — by design, not omission.
+Stages 1, 2, 3, 4 and 4b are **complete**. No model, no backtest, no trading
+logic and no real-time path exists — by design, not omission.
 
 **All three open decisions — (a), (b) and (c) — are now RESOLVED**, each at its
 own gate, in that dependency order, each against the model actually built. They
@@ -427,9 +428,11 @@ Full detail: [label_extraction.md](label_extraction.md).
 carrying two training targets. Full detail:
 [feature_engineering.md](feature_engineering.md).
 
-`data/processed/KNYC_features_hourly.parquet` — **21,563 rows × 68 columns**,
+`data/processed/KNYC_features_hourly.parquet` — **21,539 rows × 68 columns**,
 from 26,304 hourly cutoffs. The build fetches nothing; it replays the processed
-layer, so it is `--no-fetch` by construction.
+layer, so it is `--no-fetch` by construction. (Was 21,563 as first delivered;
+stage 4b dropped 24 rows that carry no label on either target — see
+[what stage 4b produced](#what-stage-4b-produced).)
 
 | Column | Meaning |
 |---|---|
@@ -440,7 +443,7 @@ Both come only from stage 3's CLI table (rule 1). The running observed max is a
 **feature** in both framings — never a target, never a truncation bound. 21,491
 rows are usable for both targets; 24 for `today` only and 24 for `tomorrow`
 only (a row missing one label is kept — it remains a valid example for the
-other).
+other; a row missing **both** is dropped).
 
 **No row is filtered by hour.** An early-morning row is a legitimate input for
 both targets. The only cut applied is decision (c)'s coverage cut.
@@ -717,6 +720,96 @@ mirrors the archive rather than reflecting a fetch failure.
 calling NCEI simply "upstream of IEM" was a simplification. The accurate
 statement is narrower and still sufficient: **neither public archive holds
 1-minute data for this gap.**
+
+## What stage 4b produced
+
+**A standing validation suite for stage 4's feature table** — [tests/](../tests/),
+run with `pytest` — plus two inspection views (a per-feature stats table and a
+null-rate-by-month heatmap). No modeling; that stays out of scope. Full detail:
+[feature_engineering.md](feature_engineering.md#stage-4b--feature-table-validation).
+
+### The one build change — drop rows unlabelled on BOTH targets
+
+`assemble.build` now drops a row that has no CLI label for `today` *and* none
+for `tomorrow` — it trains nothing. **24 rows, all on 2025-06-02**, whose
+`today` (2025-06-02) and `tomorrow` (2025-06-03) are the two consecutive days
+absent from CLI (stage 3). Delivered table **21,563 → 21,539 × 68**; the
+21,491 usable-for-both count is unchanged. A row missing *one* label is still
+kept. `verified-this-session`: `build()` reports the count and
+`validate.assert_every_row_trains_something` re-checks the invariant on the
+finished frame; a general test asserts no both-unlabelled row survives, not
+tied to this date.
+
+Found while writing the schema test — the stage-4 kickoff had assumed "not
+both missing" without anticipating two consecutive missing CLI days. Taken to
+a gate before touching `build()`.
+
+### What the suite locks
+
+- **Causality, brute-force, per target** — `obs_bins_24h`, `obs_tmpf_max_24h`,
+  `day_tmpf_max_so_far`, `prev_day_tmpf_max` recomputed straight from stages
+  1–3 with plain pandas on a 500-row sample and diffed against the pipeline;
+  no observation/forecast timestamp ≥ cutoff; previous-completed-cycle rule;
+  `tomorrow` blind to its own day. This is the method that caught the three
+  stage-4 defects, now standing.
+- **Gap-induced staleness** — against synthetic series with deliberate
+  multi-day holes (production data does not reliably contain a wholly-empty
+  trailing window): an empty window reports empty and never inherits a stale
+  summary; the running max survives one empty trailing bin; the
+  grid-completeness assertion is live.
+- **Coverage / (c) regression** — null-rate knee at 50%, hour-neutral
+  (|skew| < 3%), target-independent; `obs_coverage_24h` equals its bin count
+  over 48; the delivered table clears the cut.
+- **Schema** — unique `(local_day, hour_lst)`, every hour present pre-cut,
+  targets are day / day+1, no row missing both labels, delivered shape.
+- **Idempotency** — `build()` deterministic, a fresh build equals the on-disk
+  table, `--no-fetch` round-trips network-free (sockets hard-blocked), the
+  coverage cut is a pure filter, `--no-coverage-cut` superset filters to the
+  cut, the build script round-trips.
+
+`carried-in-unverified`: none. `verified-this-session`: every bullet above,
+plus the build change, plus the `--no-fetch` / `--no-coverage-cut` round-trips
+and idempotency (re-confirmed here, previously demonstrated by hand in
+stage 4).
+
+**Deliberately not in this suite:** config load-time guards
+(`observation_lag_bins ≥ 1`, the decision-(c) no-invented-threshold). They are
+load-bearing but were not part of what stage 4 verified by hand, so they are
+left for a separate, explicitly-scoped change rather than folded in here.
+
+### Inspection views added — two, deliberately minimal
+
+`feature_summary_stats` — one table: null% · mean · std · min/p25/p50/p75/max ·
+Spearman ρ vs both CLI labels, for every engineered feature. This carries both
+the per-feature **quality** view and an early **features-vs-label signal**
+screen (the ρ columns) in one artifact.
+
+`feature_nulls` — a month × feature heatmap of null rate, for the 20 features
+that ever null. The one thing the table cannot show: null rate **over time**, a
+gap-staleness regression tripwire.
+
+**Decided → superseded, recorded not vanished:** an earlier draft also built
+`feature_distributions` (a histogram per numeric feature) and
+`feature_label_signal` (a ρ bar chart plus six binned-mean panels — the
+right-side panels plotted 12 quantile-bin means of the feature against the mean
+label, verified as binned means, ~12 points not 21k). Both were **dropped for
+volume** at review: the histograms' information is the table's five quantiles +
+std, and the ρ bars duplicate the table's ρ columns. The binned-mean panels
+were a modeling-adjacent extra, not validation. Not re-add without a reason.
+
+### The trailing-window null gradient — expected, explained, not a defect
+
+`obs_tmpf_{max,mean,trend}_{1,3,6,12,24}h` null on **13.1 / 9.2 / 5.3 / 0.1 /
+0.0 %** of delivered rows — monotone with window length. Each is a
+`rolling("{N}h", closed="right", min_periods=1)` over the **complete** 30-minute
+grid, so it is null only when *every* bin in the window is absent, and an
+`N`-hour window is `2N` bins (2 → 6 → 12 → 24 → 48). Post-(c)-cut a row keeps
+≥24 of its trailing 48 bins but they can cluster in the older half, leaving the
+most recent one or two empty — a short window nulls far more often.
+`verified-this-session` by recompute: `obs_tmpf_max_1h` is null on 99.9% of the
+rows whose two most-recent grid bins are both absent; `_24h` never nulls. Rule 7
+holds — nothing filled. Full detail in
+[feature_engineering.md](feature_engineering.md#the-trailing-window-null-gradient-is-expected-not-a-defect).
 
 ## Open threads — carried forward, not acted on
 
