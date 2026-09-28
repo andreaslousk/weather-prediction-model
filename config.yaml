@@ -196,3 +196,41 @@ features:
   # is a per-day analysis convenience for one report and was rejected as an
   # answer to (c) on its own terms.
   min_window_coverage_frac: 0.50
+
+# --- Stage 5: modeling framework --------------------------------------------
+# Two SEPARATE ordinal logistic regressions with smoothing splines: one for
+# tmax_f_today, one for tmax_f_tomorrow. Not a combined/multi-output model.
+model:
+  # CHRONOLOGICAL, DAY-KEYED SPLIT -- CLAUDE.md rule 11 gate, confirmed
+  # session 7. 70/15/15 by unique local_day count over the delivered feature
+  # table (967 days): train through train_end, val through val_end, test is
+  # everything after val_end through the table's last day. Keyed on the row's
+  # OWN local_day (the cutoff day), the same boundary for both targets -- a
+  # row's causal features never cross it, even though a `tomorrow` row's
+  # target date can land just past val_end/test start (normal for a
+  # walk-forward split: the label is a supervised outcome, never a feature).
+  split:
+    train_end: 2025-03-03   # inclusive, 676 days
+    val_end: 2025-07-29     # inclusive, 145 days (train_end, val_end]
+                             # test: everything after val_end, 146 days
+
+  # Ordinal category width, degrees F. 1.0 -- CLI's native whole-degree
+  # resolution (0 of 21,515 label values are non-integer). Not an invented
+  # threshold: this is the source's own precision, gate confirmed session 7.
+  ordinal_bin_width_f: 1.0
+
+  # Natural cubic spline basis (patsy `cr`), degrees of freedom per predictor.
+  # TUNED, session 7 increment 3: swept df in {3, 5, 7} on train/val (test
+  # untouched) for both models -- 5 was the val-MAE minimum for BOTH today
+  # and tomorrow (val MAE 1.701/2.048F at df=5 vs 1.786/2.180F at df=3 and
+  # 1.815/2.066F at df=7). A ridge (L2) penalty on the spline coefficients
+  # was also swept, alpha in {0, 1, 10} -- alpha=0 (no penalty) was best for
+  # both models at every value tried, so no ridge_alpha tunable exists here:
+  # that is the swept answer, not an unresolved gap.
+  spline_df: 5
+
+  # Ordinal LOGISTIC regression, not probit -- statsmodels' OrderedModel
+  # distribution family. Gate confirmed session 7: statsmodels.OrderedModel +
+  # patsy spline basis, no new dependency, over R mgcv/rpy2's true penalized
+  # smoother.
+  distr: logit
