@@ -52,6 +52,7 @@ from wx.forecast.config import load_forecast_config  # noqa: E402
 from wx.features.assemble import KEY_COLUMNS, LABEL_COLUMNS  # noqa: E402
 from wx.features.config import load_features_config  # noqa: E402
 from wx.label.config import load_label_config  # noqa: E402
+from wx.model import diagnostics, diagnostics_cache  # noqa: E402
 
 OUTPUT_DIR = REPO_ROOT / "inspect_out"
 
@@ -829,6 +830,114 @@ def feature_summary_stats(cfg, style: Style):
 
 
 # --------------------------------------------------------------------------
+# Stage 6 views -- model diagnostics. TRAIN and VAL only; test is never loaded
+# or scored. Predicted frames come from a self-invalidating render cache under
+# inspect_out/ (wx.model.diagnostics_cache; --refresh forces a refit). The cache
+# is never a model input.
+# --------------------------------------------------------------------------
+_PREDICTIONS: Dict[str, pd.DataFrame] = {}
+_REFRESH = False  # set by --refresh in main()
+_FACETS = [(t, sp) for t in diagnostics.TARGETS for sp in diagnostics.SCORED_SPLITS]
+
+
+def _model_predictions() -> Dict[str, pd.DataFrame]:
+    for target in diagnostics.TARGETS:
+        if target not in _PREDICTIONS:
+            _PREDICTIONS[target] = diagnostics_cache.load_or_fit(
+                target, OUTPUT_DIR, refresh=_REFRESH)
+    return _PREDICTIONS
+
+
+def _pit_mean_cdf(lo: np.ndarray, hi: np.ndarray, n_bins: int) -> np.ndarray:
+    """Non-randomized PIT (Czado, Gneiting & Held 2009). Per row, the PIT CDF is
+    0 below F(y-1), 1 above F(y), linear between. Averaged over rows and
+    differenced at the bin edges, then scaled to a density (flat = 1.0).
+    A zero-mass label (hi == lo) contributes a step at lo."""
+    edges = np.linspace(0, 1, n_bins + 1)
+    width = hi - lo
+    mean_cdf = []
+    for u in edges:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            f = np.where(width > 0, np.clip((u - lo) / width, 0, 1), (u > lo).astype(float))
+        mean_cdf.append(f.mean())
+    return np.diff(mean_cdf) * n_bins
+
+
+@view("model_pit", "stage 6: PIT calibration histogram (mean-CDF, 10 bins), model x split, train/val only")
+def model_pit(cfg, style: Style):
+    preds = _model_predictions()
+    n_bins = 10
+    fig, axes = _figure(style, 2, 2, figsize=(11, 8), sharey=True)
+    for ax, (target, split) in zip(axes.ravel(), _FACETS):
+        g = preds[target][preds[target]["split"] == split]
+        density = _pit_mean_cdf(g["cdf_lo"].to_numpy(), g["cdf_hi"].to_numpy(), n_bins)
+        centers = (np.arange(n_bins) + 0.5) / n_bins
+        ax.bar(centers, density, width=1 / n_bins * 0.92,
+               color=style.series_1 if split == "train" else style.series_2)
+        ax.axhline(1.0, color=style.ink_secondary, linewidth=1, linestyle="--")
+        ax.set_xlim(0, 1)
+        ax.set_title(f"{target} · {split} ({'in-sample' if split == 'train' else 'out-of-sample'})"
+                     f" · n={len(g):,}", color=style.ink, fontsize=10.5, loc="left")
+        ax.set_xlabel("PIT value")
+        ax.set_ylabel("density (flat = 1.0)")
+    fig.suptitle("PIT calibration histogram", color=style.ink, fontsize=13,
+                 fontweight="600", x=0.01, ha="left")
+    fig.text(0.01, 0.925, "flat = calibrated · U = overconfident · central hump = underconfident"
+             " · non-randomized mean-CDF PIT for a discrete distribution",
+             color=style.ink_secondary, fontsize=9.5, ha="left")
+    fig.text(0.01, 0.01,
+             "Rows are strongly autocorrelated within a day (24 hourly rows share one outcome), so the "
+             "effective sample is closer to days than rows:\nonly gross shape (a clear U or hump) is "
+             "interpretable, not bar-to-bar wiggle. No sampling band is drawn. Test split excluded.",
+             color=style.ink_secondary, fontsize=8.5, ha="left", va="bottom")
+    fig.tight_layout(rect=(0, 0.06, 1, 0.92))
+    return fig
+
+
+@view("model_residual_vs_level", "stage 6: signed residual vs predicted level, NBM baseline overlaid, model x split")
+def model_residual_vs_level(cfg, style: Style):
+    preds = _model_predictions()
+    width, min_rows = 5, 20
+    edges = np.arange(0, 105, width)
+    fig, axes = _figure(style, 2, 2, figsize=(12, 8.5), sharex=True, sharey=True)
+    for ax, (target, split) in zip(axes.ravel(), _FACETS):
+        g = preds[target][preds[target]["split"] == split].copy()
+        g["model_res"] = g["expected"] - g["y"]
+        g["base_res"] = g["baseline"] - g["y"]
+        g["bucket"] = pd.cut(g["expected"], edges)  # grouped by the MODEL's level, for both
+        grp = g.groupby("bucket", observed=True)
+        n = grp.size()
+        keep = n[n >= min_rows].index
+        mid = np.array([iv.mid for iv in keep])
+        m = grp["model_res"].mean().loc[keep]
+        q1 = grp["model_res"].quantile(.25).loc[keep]
+        q3 = grp["model_res"].quantile(.75).loc[keep]
+        b = grp["base_res"].mean().loc[keep]
+        ax.fill_between(mid, q1, q3, color=style.series_1, alpha=0.18, linewidth=0)
+        ax.plot(mid, m, color=style.series_1, marker="o", markersize=4, label="model (expected − label)")
+        ax.plot(mid, b, color=style.series_2, marker="s", markersize=4, label="NBM txn baseline (txn − label)")
+        ax.axhline(0, color=style.ink_secondary, linewidth=1)
+        ax.set_title(f"{target} · {split} ({'in-sample' if split == 'train' else 'out-of-sample'})"
+                     f" · n={len(g):,} · {len(keep)}/{len(n[n > 0])} buckets shown",
+                     color=style.ink, fontsize=10.5, loc="left")
+        ax.set_xlabel("model's predicted expected high (°F), 5°F buckets")
+        ax.set_ylabel("mean signed residual (°F)")
+    _legend(axes[0, 0], style, loc="upper right")
+    fig.suptitle("Signed residual vs predicted level", color=style.ink, fontsize=13,
+                 fontweight="600", x=0.01, ha="left")
+    fig.text(0.01, 0.925, "bucket mean (line) · model IQR (band) · positive = over-forecast"
+             f" · buckets with <{min_rows} rows suppressed", color=style.ink_secondary,
+             fontsize=9.5, ha="left")
+    fig.text(0.01, 0.01,
+             "The baseline line is NBM error on the rows the MODEL placed in each bucket, not NBM error at that "
+             "temperature (both lines share the same rows).\nVal tails are thin (smallest shown bucket ≈21 rows), "
+             "so read the extreme buckets from the in-sample train facets. Test split excluded.",
+             color=style.ink_secondary, fontsize=8.5, ha="left", va="bottom")
+    fig.tight_layout(rect=(0, 0.06, 1, 0.92))
+    return fig
+
+
+# --------------------------------------------------------------------------
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -836,6 +945,8 @@ def main() -> int:
     parser.add_argument("--list", action="store_true", help="list available views")
     parser.add_argument("--dark", action="store_true", help="render on the dark surface")
     parser.add_argument("--week", default=None, help="YYYY-MM-DD for the sample-week view")
+    parser.add_argument("--refresh", action="store_true",
+                        help="stage 6 views: ignore the render cache and refit the models")
     parser.add_argument("--out", default=str(OUTPUT_DIR), help="output directory")
     args = parser.parse_args()
 
@@ -844,6 +955,8 @@ def main() -> int:
             print(f"  {name:22s} {description}")
         return 0
 
+    global _REFRESH
+    _REFRESH = args.refresh
     out_dir = Path(args.out)
     _guard_output_dir(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
