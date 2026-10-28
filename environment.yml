@@ -1,0 +1,12 @@
+# Bootstraps python + pip only; every package version lives in requirements.txt
+# so the two files cannot drift. Create from the repo root:
+#   conda env create -f environment.yml
+name: machine_learning
+channels:
+  - conda-forge
+  - defaults
+dependencies:
+  - python=3.13.13
+  - pip
+  - pip:
+      - -r requirements.txt

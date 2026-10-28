@@ -1,8 +1,6 @@
 # Project state — start here
 
-Written at the close of **session 8 (stage 6 — model diagnostics: a PIT
-calibration view and a residual-vs-predicted-level view over the two locked
-stage-5 models, train and val only)**, 2026-10-27, so the next session can start cold. If you
+Written at the close of **session 9 (chore — documentation + environment files; no code, model, data or config change)**, 2026-10-27, so the next session can start cold. If you
 read one thing first, read
 [the hard downstream rule](#the-hard-downstream-rule); if you read two, read
 [the no-reanalysis rule](#the-no-reanalysis-rule); if you read three, read
@@ -969,10 +967,43 @@ python scripts/build_forecasts.py --force    # re-download every month
 python scripts/build_labels.py               # stage 3: CLI daily-max labels
 python scripts/build_labels.py --no-fetch    # rebuild from cache, no network
 python scripts/build_labels.py --force       # re-download every year
+
+python scripts/build_features.py                     # stage 4: feature table (no network, ever)
+python scripts/build_features.py --no-coverage-cut   # write every row, skip decision (c)'s cut (audit)
+python scripts/build_features.py --config PATH       # alternate config.yaml
+
+pytest                                       # stage 4b: validation suite (pytest.ini: testpaths=tests, -q)
+pytest -m "not slow"                         # skip the checks that shell out to the build script
+
+python scripts/train_model.py                        # stage 5: both models, train + val reported
+python scripts/train_model.py --target today         # one model (today | tomorrow)
+python scripts/train_model.py --maxiter 8000         # default; 2000 does not converge
+python scripts/train_model.py --method lbfgs         # default optimizer
+python scripts/train_model.py --eval-test            # ALSO scores test -- one time only, off by default
+
+python scripts/tune_model.py --target today --spline-df 5 --alpha 0   # one sweep cell; the three are required
+python scripts/tune_model.py ... --maxiter 2000      # default here (ranking proxy, unconverged); also --method, --config
+
+python scripts/inspect_views.py --list               # list views, render nothing
+python scripts/inspect_views.py                      # render every available view to inspect_out/
+python scripts/inspect_views.py --views NAME [NAME]  # only the named views
+python scripts/inspect_views.py --refresh            # stage 6 views: ignore render cache, refit (~13 + ~28 min)
+python scripts/inspect_views.py --dark               # dark surface
+python scripts/inspect_views.py --week YYYY-MM-DD    # sample-week view period
+python scripts/inspect_views.py --out DIR            # output directory (default inspect_out/)
 ```
 
-Uses the `machine_learning` conda env (pandas 3.0.2, requests, pyarrow, PyYAML,
-matplotlib).
+`build_features.py`, `train_model.py` and `tune_model.py` take `--config`.
+`train_model.py` and `tune_model.py` read only the feature table; `tune_model.py`
+never writes `config.yaml`. Stage 6 views refit the models on a cache miss, so
+a first render is slow; later renders are ~2 s. See
+[modeling.md](modeling.md) and [diagnostics.md](diagnostics.md).
+
+Uses the `machine_learning` conda env. [environment.yml](../environment.yml)
+bootstraps Python 3.13.13 and pip, then defers to
+[requirements.txt](../requirements.txt), the single source of exact pins
+(captured from the live env): `conda env create -f environment.yml` from the repo
+root, or `pip install -r requirements.txt` without conda.
 
 **The raw layer under `data/raw/` is immutable.** QC and resampling parameters
 can be changed in [config.yaml](../config.yaml) and replayed with `--no-fetch`
