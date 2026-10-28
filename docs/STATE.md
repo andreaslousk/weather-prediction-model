@@ -1,14 +1,14 @@
 # Project state — start here
 
-Written at the close of **session 7 (stage 5 — modeling framework: two
-ordinal logistic regressions with smoothing splines, converged, evaluated
-once against test)**, 2026-09-27, so the next session can start cold. If you
+Written at the close of **session 8 (stage 6 — model diagnostics: a PIT
+calibration view and a residual-vs-predicted-level view over the two locked
+stage-5 models, train and val only)**, 2026-10-27, so the next session can start cold. If you
 read one thing first, read
 [the hard downstream rule](#the-hard-downstream-rule); if you read two, read
 [the no-reanalysis rule](#the-no-reanalysis-rule); if you read three, read
 [what stage 5 produced](#what-stage-5-produced).
 
-Stages 1, 2, 3, 4, 4b and 5 are **complete**. Two models exist (today,
+Stages 1, 2, 3, 4, 4b, 5 and 6 are **complete**. Two models exist (today,
 tomorrow), both converged and evaluated once against test; no backtest, no
 trading logic and no real-time path exists — by design, not omission.
 
@@ -847,6 +847,67 @@ New: `config.yaml`'s `model:` block; `src/wx/model/` (`config`, `splits`,
 (default `--maxiter 8000`); `scripts/tune_model.py` (one sweep cell per
 invocation, not wired into `train_model.py`).
 
+## What stage 6 produced
+
+**Two inspection views, no model change.** `model_pit` and
+`model_residual_vs_level` in `scripts/inspect_views.py`, each faceted model
+(today, tomorrow) × split (train, val). Config, split, predictors, tuning and
+the locked models are exactly stage 5's; `config.yaml` is untouched.
+
+- `src/wx/model/diagnostics.py` refits each locked model (same split,
+  predictors, complete-case rule, train-only categories, `maxiter=8000`) and
+  returns per-row expected value, mode, NBM baseline and the predicted CDF at
+  the label (`P(Y ≤ y−1)`, `P(Y ≤ y)`).
+- `src/wx/model/diagnostics_cache.py` is a **render cache only** (gitignored,
+  `inspect_out/model_predictions_<target>_<key>.parquet`), never a model input.
+  Key = hash of the `model:` config block, predictor list, git SHA, bytes of
+  `src/wx/model/*.py`, feature-table size+mtime, and fit kwargs; a miss refits
+  and deletes that target's stale files; `--refresh` forces a refit. A cold
+  fit costs ~13 min (today) + ~28 min (tomorrow). Residual risk: a change to a
+  module outside `src/wx/model/` that the fit depends on does not invalidate.
+
+**Gate outcomes (session 8).** PIT: non-randomized mean-CDF (Czado et al.),
+10 bins, no sampling band — rows are autocorrelated within a day, so only gross
+shape is interpretable. Rejected: randomized PIT (seed-dependent picture),
+mid-PIT (humped even when calibrated). Residual: expected − label, 5 °F buckets
+of the **model's** predicted level, buckets <20 rows suppressed, baseline
+(`txn − label`) grouped by the same model level on the same rows (it is NBM
+error on the rows the model placed in each bucket, not NBM error at that
+temperature). Cache: allowed only if self-invalidating.
+
+**Rows scored (complete-case):** today train 11,311 / val 2,621; tomorrow train
+12,376 / val 2,886. `verified-this-session`.
+
+**Test was never scored.** Test rows are filtered out before any
+`predict_proba`; both predicted frames hold 0 test rows and end at 2025-07-29
+(`val_end`). `verified-this-session`.
+
+### The observation — not a diagnosis
+
+**Both models are well-calibrated in-sample but run warm out-of-sample** (val,
+Mar–Jul 2025). Train PIT is flat; val PIT is skewed to low values (first bin
+≈1.8 today, ≈1.4 tomorrow against a flat 1.0) — the label lands in the lower
+tail of the predicted distribution — and the val residuals (expected − label)
+are positive in most buckets, which agrees independently. `verified-this-session`
+as a reading of the plots.
+
+**The cause was NOT tested.** Seasonal shift versus overfit is undetermined, and
+nothing here implies or recommends a bias correction or any model change. It
+does not bear on (a), (b) or (c). `carried-in-unverified` as to cause.
+
+**Thin-tail caveat.** The extreme val buckets hold as few as ~21 rows
+(today val): read direction only, not magnitude, and read the tails from the
+in-sample train facets.
+
+### Verified behaviors
+
+- Cache hit: second render ~2 s. `--refresh` refits (not a hit) and reproduces
+  both plots and both predicted frames **byte-identically**. `verified-this-session`.
+- A cache miss after a source edit was not exercised. `carried-in-unverified`.
+- The `HessianInversionWarning` appears on every fit; both fits converge
+  (`warnflag=0`, raised on failure otherwise). Its cause is **uninvestigated**
+  and carried in from stage 5. `carried-in-unverified`.
+
 ## Open threads — carried forward, not acted on
 
 None of these blocks modeling. They are recorded so they are not rediscovered
@@ -885,7 +946,7 @@ from scratch.
 
 Sessions 1, 2 and 3 were data extraction only, and stayed there. Session 5
 added stage 4's feature layer and resolved (a), (b) and (c). Session 7 added
-stage 5's two models. Not built, deliberately: backtest, trading logic,
+stage 5's two models. Session 8 added stage 6's two diagnostic views. Not built, deliberately: backtest, trading logic,
 live/real-time feed.
 
 All three archives are **training sources only**. The IEM 1-minute archive
