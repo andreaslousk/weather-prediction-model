@@ -1,9 +1,12 @@
 # Standing rules
 
 Rules only. The reasoning, measurements and stage history live in
-[docs/STATE.md](docs/STATE.md), [docs/data_extraction.md](docs/data_extraction.md)
-and [docs/forecast_extraction.md](docs/forecast_extraction.md). Read STATE.md
-first every session; do not restate its findings here.
+[docs/STATE.md](docs/STATE.md), [docs/data_extraction.md](docs/data_extraction.md),
+[docs/forecast_extraction.md](docs/forecast_extraction.md),
+[docs/label_extraction.md](docs/label_extraction.md),
+[docs/feature_engineering.md](docs/feature_engineering.md),
+[docs/modeling.md](docs/modeling.md) and [docs/diagnostics.md](docs/diagnostics.md).
+Read STATE.md first every session; do not restate its findings here.
 
 ## 1. The hard label rule
 

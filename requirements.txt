@@ -1,0 +1,13 @@
+# Full dependency set for this project, exact pins captured from the live
+# `machine_learning` conda env. Single source of versions: environment.yml
+# defers to this file. Python itself (3.13.13) is pinned in environment.yml.
+numpy==2.4.4
+pandas==3.0.2
+matplotlib==3.10.9
+scipy==1.17.1
+statsmodels==0.14.6
+patsy==1.0.2
+PyYAML==6.0.3
+pyarrow==24.0.0
+requests==2.34.2
+pytest==9.1.1
